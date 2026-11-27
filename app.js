@@ -282,6 +282,14 @@ function donoOk(e, filtro) {
 
 /* ---------- render: lançamentos ---------- */
 // nome do lançamento; se for parcela, mostra "· 7/12"
+// "28/10" da fatura -> "2026-10-28"; se a compra for de mês posterior ao da fatura, é do ano anterior
+function isoDeDiaMes(ddmm, mesFatura) {
+  const [dd, mm] = String(ddmm).split('/');
+  const [y, m] = mesFatura.split('-').map(Number);
+  const ano = Number(mm) > m ? y - 1 : y;
+  return `${ano}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+}
+
 function tituloComParcela(e) {
   const base = e.local || e.title;
   return e.inst ? `${base} · ${e.inst.n}/${e.inst.total}` : base;
@@ -478,10 +486,10 @@ function openEditor(id, source) {
     const sel = {};
     e.participants.forEach((p) => (sel[p.id] = p.fixed === undefined || p.fixed === null ? null : String(p.fixed)));
     const meVal = e.meFixed !== undefined && e.meFixed !== null ? String(e.meFixed) : null;
-    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null, centavoPara: e.centavoPara || 'me', local: e.local || '', origem: e.origem || null, revisado: !!e.revisado };
+    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null, centavoPara: e.centavoPara || 'me', local: e.local || '', origem: e.origem || null, revisado: !!e.revisado, data: e.data || (e.purchaseDate ? isoDeDiaMes(e.purchaseDate, e.month) : '') };
   } else {
     const src = source || ui.lancSub;
-    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null, local: '', origem: null, revisado: false };
+    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null, local: '', origem: null, revisado: false, data: '' };
   }
   ui.pdraft = null;
   renderSheet();
@@ -719,6 +727,9 @@ function expenseSheetHTML(d) {
       <label class="field">Valor (R$)
         <input data-field="amount" inputmode="decimal" value="${esc(d.amount)}" placeholder="0,00" />
       </label>
+      <label class="field">Data da compra
+        <input type="date" data-field="data" value="${esc(d.data || '')}" />
+      </label>
       <label class="field">Categoria
         <select data-field="category">
           ${todasCategorias().map((x) => `<option value="${x.id}" ${x.id === d.category ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}
@@ -838,7 +849,7 @@ function saveDraft() {
   const participants = estorno ? [] : c.ids.map((id) => (d.sel[id] === null ? { id } : { id, fixed: parseMoney(d.sel[id]) }));
   const meFixed = estorno || d.meVal === null || d.meVal === undefined ? undefined : parseMoney(d.meVal);
   const local = (d.local || '').trim() || undefined;
-  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local, revisado: !!d.revisado };
+  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local, revisado: !!d.revisado, data: d.data || undefined };
   if (local && d.origem) {
     // lembra o nome desse estabelecimento e aplica aos outros gastos com o mesmo nome na fatura
     const k = normName(d.origem);
