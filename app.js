@@ -539,9 +539,20 @@ function openEditor(id, source) {
   renderSheet();
 }
 
+// qualquer alteração no editor já marca como revisado, sem esperar o Salvar
+function marcaSeAlterou() {
+  const d = ui.draft;
+  if (!d || d.snapshot === undefined) return;
+  if (!d.revisado && assinaturaRascunho(d) !== d.snapshot) d.revisado = true;
+  document.querySelectorAll('[data-revisado]').forEach((b) => {
+    b.classList.toggle('on', !!d.revisado);
+    b.textContent = d.revisado ? '✓ Revisado' : 'Marcar como revisado';
+  });
+}
+
 // campos que contam como "mudança" (a marcação de revisado não entra)
 function assinaturaRascunho(d) {
-  return JSON.stringify({ t: d.title, a: d.amount, c: d.category, l: d.local, dt: d.data, sel: d.sel, mv: d.meVal, p: d.paid, cp: d.centavoPara });
+  return JSON.stringify({ t: d.title, a: d.amount, c: d.category, l: d.local, dt: d.data, sel: d.sel, mv: d.meVal, p: d.paid, cp: d.centavoPara, mp: d.minhaParte });
 }
 
 // Regra única de divisão (a mesma usada para salvar):
@@ -587,6 +598,9 @@ function draftPreviewHTML() {
 
 function renderSheet() {
   const root = document.getElementById('sheetRoot');
+  if (ui.draft && ui.draft.snapshot !== undefined && !ui.draft.revisado && assinaturaRascunho(ui.draft) !== ui.draft.snapshot) {
+    ui.draft.revisado = true;
+  }
   if (ui.idraft) return root.innerHTML = importSheetHTML(ui.idraft);
   if (ui.draft) return root.innerHTML = expenseSheetHTML(ui.draft);
   if (ui.pdraft) return root.innerHTML = paymentSheetHTML(ui.pdraft);
@@ -920,6 +934,7 @@ function paymentSheetHTML(p) {
 function updatePreview() {
   const d = ui.draft;
   if (!d) return;
+  marcaSeAlterou();
   if (d.reembolsoDe) {
     const el = document.getElementById('previewCartao');
     const v = parseMoney(d.minhaParte);
@@ -1211,6 +1226,7 @@ document.addEventListener('change', (ev) => {
     ui.draft.category = el.value;
   }
   if (el.hasAttribute('data-ford')) { ui.fatOrdem = el.value; return render(); }
+  if (ui.draft) marcaSeAlterou();
   if (el.id === 'pdfInput') {
     const file = el.files && el.files[0];
     el.value = '';
