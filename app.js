@@ -432,6 +432,11 @@ function renderSheet() {
   root.innerHTML = '';
 }
 
+
+function titleCase(s) {
+  return String(s).toLowerCase().replace(/(^|\s)(\S)/g, (m, a, b) => a + b.toUpperCase());
+}
+
 /* ---------- importação de fatura (PDF) ---------- */
 let pdfjsPromise = null;
 function carregaPdfJs() {
@@ -514,6 +519,7 @@ function importSheetHTML(d) {
           <select data-owner="${esc(t.holderKey)}" class="owner-select">
             <option value="eu" ${(state.holderOwners[t.holderKey] || 'eu') === 'eu' ? 'selected' : ''}>Eu</option>
             ${state.people.map((p) => `<option value="${p.id}" ${state.holderOwners[t.holderKey] === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            <option value="__nova__">+ Adicionar pessoa…</option>
           </select>
         </div>`).join('')}
 
@@ -825,8 +831,24 @@ document.addEventListener('change', (ev) => {
     onPdfEscolhido(file);
   }
   if (el.dataset.owner) {
+    const key = el.dataset.owner;
+    if (el.value === '__nova__') {
+      // cria a pessoa no cadastro único, ou reaproveita se o nome já existe
+      const sugerido = titleCase(key);
+      const nome = (prompt('Nome da pessoa:', sugerido) || '').trim();
+      if (!nome) return renderSheet(); // cancelou: volta para a escolha anterior
+      let pessoa = state.people.find((p) => normName(p.name) === normName(nome));
+      if (!pessoa) {
+        pessoa = { id: uid(), name: nome };
+        state.people.push(pessoa);
+        toast(`${nome} adicionada às pessoas ✨`);
+      }
+      state.holderOwners[key] = pessoa.id;
+      save();
+      return renderSheet();
+    }
     // guarda a escolha para as próximas importações
-    state.holderOwners[el.dataset.owner] = el.value;
+    state.holderOwners[key] = el.value;
     save();
   }
 });
