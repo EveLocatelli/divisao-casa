@@ -154,7 +154,10 @@ function shareMap(e) {
   return map;
 }
 
-const mineOf = (e) => (e.reembolsoDe ? 0 : r2(e.amount - Object.values(shareMap(e)).reduce((a, b) => a + b, 0)));
+const mineOf = (e) => {
+  if (e.reembolsoDe) return r2(e.minhaParte || 0); // cartão de outra pessoa: só a parte que é minha
+  return r2(e.amount - Object.values(shareMap(e)).reduce((a, b) => a + b, 0));
+};
 const personName = (id) => (state.people.find((p) => p.id === id) || { name: 'Pessoa removida' }).name;
 const expensesOf = (m) => state.expenses.filter((e) => e.month === m);
 
@@ -166,6 +169,10 @@ function balances() {
   });
   const received = {};
   state.payments.filter((p) => p.kind !== 'fatura').forEach((p) => (received[p.personId] = r2((received[p.personId] || 0) + p.amount)));
+  // gasto no cartão dela que ela divide comigo: eu devo minha parte a ela
+  state.expenses.forEach((e) => {
+    if (e.reembolsoDe && e.minhaParte) owed[e.reembolsoDe] = r2((owed[e.reembolsoDe] || 0) - e.minhaParte);
+  });
   const bal = {};
   state.people.forEach((p) => (bal[p.id] = r2((owed[p.id] || 0) - (received[p.id] || 0))));
   return bal;
@@ -522,7 +529,7 @@ function openEditor(id, source) {
     const sel = {};
     e.participants.forEach((p) => (sel[p.id] = p.fixed === undefined || p.fixed === null ? null : String(p.fixed)));
     const meVal = e.meFixed !== undefined && e.meFixed !== null ? String(e.meFixed) : null;
-    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null, centavoPara: e.centavoPara || 'me', local: e.local || '', origem: e.origem || null, revisado: !!e.revisado, data: e.data || (e.purchaseDate ? isoDeDiaMes(e.purchaseDate, e.month) : '') };
+    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null, centavoPara: e.centavoPara || 'me', local: e.local || '', origem: e.origem || null, revisado: !!e.revisado, reembolsoDe: e.reembolsoDe || null, minhaParte: e.minhaParte != null ? String(e.minhaParte) : null, data: e.data || (e.purchaseDate ? isoDeDiaMes(e.purchaseDate, e.month) : '') };
   } else {
     const src = source || ui.lancSub;
     ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null, local: '', origem: null, revisado: false, data: '' };
@@ -732,6 +739,7 @@ function importarFatura() {
 }
 
 function expenseSheetHTML(d) {
+  if (d.reembolsoDe) return expenseSheetCartaoOutraHTML(d);
   const isConta = d.source === 'conta';
   const title = d.id ? 'Editar' : 'Novo';
   const kind = isConta ? 'conta da casa' : 'gasto do cartão';
@@ -826,6 +834,52 @@ function expenseSheetHTML(d) {
     </div>`;
 }
 
+// gasto no cartão de outra pessoa: não é seu; só importa se ela divide com você
+function expenseSheetCartaoOutraHTML(d) {
+  const dona = personName(d.reembolsoDe);
+  const dividido = d.minhaParte !== null && d.minhaParte !== undefined;
+  const metade = Math.round((parseMoney(d.amount) / 2) * 100) / 100;
+  return `
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="grip"></div>
+      <h3>Gasto no cartão de ${esc(dona)}</h3>
+      <p class="sub" style="margin:-6px 0 12px">Não é seu. Só importa se ela divide este gasto com você.</p>
+
+      <label class="field">Descrição
+        <input data-field="title" value="${esc(d.title)}" />
+      </label>
+      <label class="field">Onde foi <span style="color:var(--muted)">(o nome que você reconhece)</span>
+        <input data-field="local" value="${esc(d.local || '')}" placeholder="Ex.: Cabeleireiro da Ellen" />
+      </label>
+      <p class="sub" style="margin:0 0 12px">Valor: <b>${fmt(parseMoney(d.amount))}</b> · ${esc(d.data || '')}</p>
+
+      <div class="label">${esc(dona)} divide este gasto com você?</div>
+      <div class="chips">
+        <button class="chip ${!dividido ? 'on' : ''}" data-semdivisao>Não, é só dela</button>
+        <button class="chip ${dividido ? 'on' : ''}" data-comdivisao>Sim, divide comigo</button>
+      </div>
+
+      ${dividido ? `
+        <label class="field" style="margin-top:12px">Minha parte (R$)
+          <input data-field="minhaParte" inputmode="decimal" value="${esc(d.minhaParte)}" placeholder="0,00" />
+        </label>
+        <div class="quick"><button class="chip" data-metade>metade (${fmt(metade)})</button></div>
+        <div class="preview" id="previewCartao">${parseMoney(d.minhaParte) > 0
+          ? `Você deve <b>${fmt(parseMoney(d.minhaParte))}</b> para ${esc(dona)}. Entra nas contas de vocês.`
+          : 'Informe a sua parte.'}</div>` : `
+        <div class="preview">Não entra nas contas de vocês. Só a fatura dela.</div>`}
+
+      <div class="label">Situação</div>
+      <div class="chips">
+        <button class="chip ${d.revisado ? 'on' : ''}" data-revisado>${d.revisado ? '✓ Revisado' : 'Marcar como revisado'}</button>
+      </div>
+
+      <button class="btn primary" data-save>Salvar</button>
+      <button class="btn ghost" data-close>Cancelar</button>
+    </div>`;
+}
+
 function paymentSheetHTML(p) {
   return `
     <div class="sheet-backdrop" data-close></div>
@@ -866,6 +920,12 @@ function paymentSheetHTML(p) {
 function updatePreview() {
   const d = ui.draft;
   if (!d) return;
+  if (d.reembolsoDe) {
+    const el = document.getElementById('previewCartao');
+    const v = parseMoney(d.minhaParte);
+    if (el) el.innerHTML = v > 0 ? `Você deve <b>${fmt(v)}</b> para ${esc(personName(d.reembolsoDe))}. Entra nas contas de vocês.` : 'Informe a sua parte.';
+    return;
+  }
   const pv = draftPreviewHTML();
   const el = document.getElementById('preview');
   if (el) { el.innerHTML = pv.html; el.classList.toggle('warn', pv.warn); }
@@ -890,7 +950,7 @@ function saveDraft() {
   const title = d.title.trim();
   if (!title) return toast('Dê um nome para o lançamento.');
   if (c.amount === 0) return toast('Digite um valor diferente de zero.');
-  if (c.warn) return toast('Os valores não fecham com o total. Confira a divisão.');
+  if (c.warn && !d.reembolsoDe) return toast('Os valores não fecham com o total. Confira a divisão.');
 
   // estorno/desconto (valor negativo) não é dividido: fica como gasto só seu
   const estorno = c.amount < 0;
@@ -901,6 +961,13 @@ function saveDraft() {
   const mudou = d.id && d.snapshot !== undefined && d.snapshot !== assinaturaRascunho(d);
   const revisado = mudou ? true : !!d.revisado;
   const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local, revisado, data: d.data || undefined };
+  if (d.reembolsoDe) {
+    // cartão de outra pessoa: só guarda a parte que é sua (se ela dividir com você)
+    data.participants = [];
+    data.meFixed = undefined;
+    data.minhaParte = d.minhaParte === null || d.minhaParte === undefined ? undefined : parseMoney(d.minhaParte);
+    if (data.minhaParte && data.minhaParte > c.amount) return toast('Sua parte não pode ser maior que o valor.');
+  }
   if (local && d.origem) {
     // lembra o nome desse estabelecimento e aplica aos outros gastos com o mesmo nome na fatura
     const k = normName(d.origem);
@@ -1074,6 +1141,9 @@ document.addEventListener('click', (ev) => {
     }
     if (t.hasAttribute('data-paid')) { ui.draft.paid = !ui.draft.paid; return renderSheet(); }
     if (t.hasAttribute('data-revisado')) { ui.draft.revisado = !ui.draft.revisado; return renderSheet(); }
+    if (t.hasAttribute('data-semdivisao')) { ui.draft.minhaParte = null; return renderSheet(); }
+    if (t.hasAttribute('data-comdivisao')) { ui.draft.minhaParte = String(Math.round((parseMoney(ui.draft.amount) / 2) * 100) / 100); return renderSheet(); }
+    if (t.hasAttribute('data-metade')) { ui.draft.minhaParte = String(Math.round((parseMoney(ui.draft.amount) / 2) * 100) / 100); return renderSheet(); }
     if (t.hasAttribute('data-save')) return saveDraft();
     if (t.hasAttribute('data-delete')) return deleteDraft();
   }
