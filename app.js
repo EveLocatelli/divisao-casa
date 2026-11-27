@@ -261,6 +261,11 @@ function donoOk(e, filtro) {
 }
 
 /* ---------- render: lançamentos ---------- */
+// nome do lançamento; se for parcela, mostra "· 7/12"
+function tituloComParcela(e) {
+  return e.inst ? `${e.title} · ${e.inst.n}/${e.inst.total}` : e.title;
+}
+
 function itemHTML(e) {
   const cat = catOf(e.category);
   const mine = mineOf(e);
@@ -268,7 +273,7 @@ function itemHTML(e) {
     <button class="item" data-open="${e.id}">
       <div class="dot" style="background:${cat.color};color:#2B2B3A">${esc(e.title.charAt(0).toUpperCase())}</div>
       <div class="info">
-        <b>${esc(e.title)}</b>
+        <b>${esc(tituloComParcela(e))}</b>
         <span>${esc(cat.label)} · ${esc(participantsLabel(e))} ${e.paid ? '<em class="pill">pago</em>' : ''}</span>
       </div>
       <div class="amt">
@@ -450,7 +455,7 @@ function openEditor(id, source) {
     if (!e) return;
     const sel = {};
     e.participants.forEach((p) => (sel[p.id] = p.fixed === undefined || p.fixed === null ? null : String(p.fixed)));
-    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel };
+    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, inst: e.inst || null };
   } else {
     const src = source || ui.lancSub;
     ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {} };
@@ -648,6 +653,7 @@ function expenseSheetHTML(d) {
       <div class="grip"></div>
       <h3>${title} ${kind}</h3>
 
+      ${d.inst ? `<p class="sub" style="margin:0 0 8px">Parcela <b>${d.inst.n}</b> de <b>${d.inst.total}</b></p>` : ''}
       <label class="field">Descrição
         <input data-field="title" value="${esc(d.title)}" placeholder="${isConta ? 'Ex.: Conta de água' : 'Ex.: Jantar com as meninas'}" />
       </label>
@@ -758,7 +764,7 @@ function saveDraft() {
 
   if (d.id) {
     const idx = state.expenses.findIndex((e) => e.id === d.id);
-    if (idx >= 0) state.expenses[idx] = { id: d.id, ...data };
+    if (idx >= 0) state.expenses[idx] = { ...state.expenses[idx], ...data, id: d.id };
   } else {
     state.expenses.push({ id: uid(), ...data });
   }
