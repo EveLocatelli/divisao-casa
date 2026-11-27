@@ -740,11 +740,18 @@ function expenseSheetHTML(d) {
         ${selIds.map((id) => linha(personName(id), d.sel[id] !== null, d.sel[id] || '', `data-fixed="${id}"`, c.eachVal[id], id)).join('')}
       </div>` : ''}
 
-      <div class="quick">
-        <button class="chip" data-equal>Dividir igual</button>
-        <button class="chip" data-onlymine>Só meu</button>
-        ${selIds.map((id) => `<button class="chip" data-only="${id}">Só ${esc(primeiroNome(id))}</button>`).join('')}
-      </div>
+      ${(() => {
+        const meAutoAgora = d.meVal === null || d.meVal === undefined;
+        const soMeu = selIds.length === 0 && meAutoAgora;
+        const igualTudo = selIds.length > 0 && meAutoAgora && selIds.every((id) => d.sel[id] === null);
+        const soDe = (id) => selIds.length === 1 && selIds[0] === id && d.sel[id] !== null
+          && parseMoney(d.sel[id]) === parseMoney(d.amount) && !meAutoAgora && parseMoney(d.meVal) === 0;
+        return `<div class="quick">
+        <button class="chip ${igualTudo ? 'on' : ''}" data-equal>Dividir igual</button>
+        <button class="chip ${soMeu ? 'on' : ''}" data-onlymine>Só meu</button>
+        ${selIds.map((id) => `<button class="chip ${soDe(id) ? 'on' : ''}" data-only="${id}">Só ${esc(primeiroNome(id))}</button>`).join('')}
+      </div>`;
+      })()}
 
       <div class="preview ${pv.warn ? 'warn' : ''}" id="preview">${pv.html}</div>
 
