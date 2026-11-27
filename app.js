@@ -165,6 +165,7 @@ const expensesOf = (m) => state.expenses.filter((e) => e.month === m);
 function balances() {
   const owed = {};
   state.expenses.forEach((e) => {
+    if (e.reembolsoDe) return; // no cartão de outra pessoa só conta a minha parte (abaixo)
     Object.entries(shareMap(e)).forEach(([id, v]) => (owed[id] = r2((owed[id] || 0) + v)));
   });
   const received = {};
@@ -583,6 +584,9 @@ function computeDraft(d) {
 
 function draftPreviewHTML() {
   const d = ui.draft;
+  if (d.reembolsoDe && (d.minhaParte === null || d.minhaParte === undefined)) {
+    return { html: 'Não entra nas contas de vocês. Só a fatura dela.', warn: false };
+  }
   const c = computeDraft(d);
   if (c.amount === 0) return { html: 'Digite o valor para ver a divisão.', warn: false };
   if (c.amount < 0) return { html: 'Estorno ou desconto: entra como valor negativo e não é dividido.', warn: false };
@@ -753,22 +757,24 @@ function importarFatura() {
 }
 
 function expenseSheetHTML(d) {
-  if (d.reembolsoDe) return expenseSheetCartaoOutraHTML(d);
   const isConta = d.source === 'conta';
+  const cartao = !!d.reembolsoDe;                 // gasto no cartão de outra pessoa
+  const dona = cartao ? d.reembolsoDe : null;     // quem tem o cartão (a adicional)
+  const dividido = !cartao || (d.minhaParte !== null && d.minhaParte !== undefined);
   const title = d.id ? 'Editar' : 'Novo';
-  const kind = isConta ? 'conta da casa' : 'gasto do cartão';
+  const kind = cartao ? `gasto no cartão de ${personName(dona)}` : (isConta ? 'conta da casa' : 'gasto do cartão');
   const selIds = Object.keys(d.sel);
   const c = computeDraft(d);
   const pv = draftPreviewHTML();
   const primeiroNome = (id) => personName(id).split(' ')[0];
 
-  // linha de uma pessoa (ou de você) com valor fixo ou calculado
   // só sobra um campo para preencher (ex.: divisão entre duas pessoas): oferece o valor que falta
   const sobraSo = c.grupo.length === 1 && (c.fixedVals.length > 0 || !c.meAuto);
   const sugestao = (key) => sobraSo && c.grupo[0] === key;
   const btnPreencher = (key) => key === 'me'
     ? `<button class="mini on" data-fillme>preencher ${fmt(c.mine)}</button>`
     : `<button class="mini on" data-fill="${key}">preencher ${fmt(c.eachVal[key])}</button>`;
+  // linha de uma pessoa (ou de você): valor fixo digitável ou valor calculado
   const linha = (nome, fixo, valorFixo, dataAttr, valorCalc, autoKey) => `
     <div class="pay-row">
       <span class="pay-name">${esc(nome)}</span>
@@ -779,6 +785,12 @@ function expenseSheetHTML(d) {
         <button class="mini ${fixo ? 'on' : ''}" ${dataAttr.replace('data-fixed', 'data-kind').replace('data-mefixed', 'data-mekind')}>${fixo ? 'fixo' : 'igual'}</button>
       </span>
     </div>`;
+
+  const meAutoAgora = d.meVal === null || d.meVal === undefined;
+  const soMeu = selIds.length === 0 && meAutoAgora;
+  const igualTudo = selIds.length > 0 && meAutoAgora && selIds.every((id) => d.sel[id] === null);
+  const soDe = (id) => selIds.length === 1 && selIds[0] === id && d.sel[id] !== null
+    && parseMoney(d.sel[id]) === parseMoney(d.amount) && !meAutoAgora && parseMoney(d.meVal) === 0;
 
   return `
     <div class="sheet-backdrop" data-close></div>
@@ -807,89 +819,44 @@ function expenseSheetHTML(d) {
         </select>
       </label>
 
-      <div class="label">Quem divide com você</div>
+      ${cartao ? `
+      <div class="label">${esc(personName(dona))} divide este gasto com você?</div>
       <div class="chips">
-        ${state.people.map((p) => `
+        <button class="chip ${!dividido ? 'on' : ''}" data-semdivisao>Não, é só dela</button>
+        <button class="chip ${dividido ? 'on' : ''}" data-comdivisao>Sim, divide comigo</button>
+      </div>` : ''}
+
+      ${dividido ? `
+      <div class="label">${cartao ? 'Quem mais divide' : 'Quem divide com você'}</div>
+      <div class="chips">
+        ${state.people.filter((p) => p.id !== dona).map((p) => `
           <button class="chip ${selIds.includes(p.id) ? 'on' : ''}" data-person="${p.id}">${esc(p.name)}</button>`).join('')}
         <button class="chip" data-newperson>+ Adicionar pessoa</button>
       </div>
 
-      ${selIds.length || d.meVal !== null ? `
+      ${selIds.length || !meAutoAgora || cartao ? `
       <div class="label">Quem paga quanto</div>
       <div class="pay-table">
-        ${linha('Você', d.meVal !== null, d.meVal || '', 'data-mefixed', c.mine, 'me')}
+        ${linha('Você', !meAutoAgora, d.meVal || '', 'data-mefixed', c.mine, 'me')}
         ${selIds.map((id) => linha(personName(id), d.sel[id] !== null, d.sel[id] || '', `data-fixed="${id}"`, c.eachVal[id], id)).join('')}
       </div>` : ''}
 
-      ${(() => {
-        const meAutoAgora = d.meVal === null || d.meVal === undefined;
-        const soMeu = selIds.length === 0 && meAutoAgora;
-        const igualTudo = selIds.length > 0 && meAutoAgora && selIds.every((id) => d.sel[id] === null);
-        const soDe = (id) => selIds.length === 1 && selIds[0] === id && d.sel[id] !== null
-          && parseMoney(d.sel[id]) === parseMoney(d.amount) && !meAutoAgora && parseMoney(d.meVal) === 0;
-        return `<div class="quick">
+      <div class="quick">
         <button class="chip ${igualTudo ? 'on' : ''}" data-equal>Dividir igual</button>
         <button class="chip ${soMeu ? 'on' : ''}" data-onlymine>Só meu</button>
         ${selIds.map((id) => `<button class="chip ${soDe(id) ? 'on' : ''}" data-only="${id}">Só ${esc(primeiroNome(id))}</button>`).join('')}
-      </div>`;
-      })()}
+      </div>` : ''}
 
       <div class="preview ${pv.warn ? 'warn' : ''}" id="preview">${pv.html}</div>
 
       <div class="label">Situação</div>
       <div class="chips">
-        <button class="chip ${d.paid ? 'on' : ''}" data-paid>${d.paid ? '✓ Pago' : 'Marcar como pago'}</button>
+        ${cartao ? '' : `<button class="chip ${d.paid ? 'on' : ''}" data-paid>${d.paid ? '✓ Pago' : 'Marcar como pago'}</button>`}
         <button class="chip ${d.revisado ? 'on' : ''}" data-revisado>${d.revisado ? '✓ Revisado' : 'Marcar como revisado'}</button>
       </div>
 
       <button class="btn primary" data-save>Salvar</button>
       ${d.id ? '<button class="btn danger" data-delete>Excluir</button>' : ''}
-      <button class="btn ghost" data-close>Cancelar</button>
-    </div>`;
-}
-
-// gasto no cartão de outra pessoa: não é seu; só importa se ela divide com você
-function expenseSheetCartaoOutraHTML(d) {
-  const dona = personName(d.reembolsoDe);
-  const dividido = d.minhaParte !== null && d.minhaParte !== undefined;
-  const metade = Math.round((parseMoney(d.amount) / 2) * 100) / 100;
-  return `
-    <div class="sheet-backdrop" data-close></div>
-    <div class="sheet" role="dialog" aria-modal="true">
-      <div class="grip"></div>
-      <h3>Gasto no cartão de ${esc(dona)}</h3>
-      <p class="sub" style="margin:-6px 0 12px">Não é seu. Só importa se ela divide este gasto com você.</p>
-
-      <label class="field">Descrição
-        <input data-field="title" value="${esc(d.title)}" />
-      </label>
-      <label class="field">Onde foi <span style="color:var(--muted)">(o nome que você reconhece)</span>
-        <input data-field="local" value="${esc(d.local || '')}" placeholder="Ex.: Cabeleireiro da Ellen" />
-      </label>
-      <p class="sub" style="margin:0 0 12px">Valor: <b>${fmt(parseMoney(d.amount))}</b> · ${esc(d.data || '')}</p>
-
-      <div class="label">${esc(dona)} divide este gasto com você?</div>
-      <div class="chips">
-        <button class="chip ${!dividido ? 'on' : ''}" data-semdivisao>Não, é só dela</button>
-        <button class="chip ${dividido ? 'on' : ''}" data-comdivisao>Sim, divide comigo</button>
-      </div>
-
-      ${dividido ? `
-        <label class="field" style="margin-top:12px">Minha parte (R$)
-          <input data-field="minhaParte" inputmode="decimal" value="${esc(d.minhaParte)}" placeholder="0,00" />
-        </label>
-        <div class="quick"><button class="chip" data-metade>metade (${fmt(metade)})</button></div>
-        <div class="preview" id="previewCartao">${parseMoney(d.minhaParte) > 0
-          ? `Você deve <b>${fmt(parseMoney(d.minhaParte))}</b> para ${esc(dona)}. Entra nas contas de vocês.`
-          : 'Informe a sua parte.'}</div>` : `
-        <div class="preview">Não entra nas contas de vocês. Só a fatura dela.</div>`}
-
-      <div class="label">Situação</div>
-      <div class="chips">
-        <button class="chip ${d.revisado ? 'on' : ''}" data-revisado>${d.revisado ? '✓ Revisado' : 'Marcar como revisado'}</button>
-      </div>
-
-      <button class="btn primary" data-save>Salvar</button>
       <button class="btn ghost" data-close>Cancelar</button>
     </div>`;
 }
@@ -935,12 +902,6 @@ function updatePreview() {
   const d = ui.draft;
   if (!d) return;
   marcaSeAlterou();
-  if (d.reembolsoDe) {
-    const el = document.getElementById('previewCartao');
-    const v = parseMoney(d.minhaParte);
-    if (el) el.innerHTML = v > 0 ? `Você deve <b>${fmt(v)}</b> para ${esc(personName(d.reembolsoDe))}. Entra nas contas de vocês.` : 'Informe a sua parte.';
-    return;
-  }
   const pv = draftPreviewHTML();
   const el = document.getElementById('preview');
   if (el) { el.innerHTML = pv.html; el.classList.toggle('warn', pv.warn); }
@@ -965,7 +926,7 @@ function saveDraft() {
   const title = d.title.trim();
   if (!title) return toast('Dê um nome para o lançamento.');
   if (c.amount === 0) return toast('Digite um valor diferente de zero.');
-  if (c.warn && !d.reembolsoDe) return toast('Os valores não fecham com o total. Confira a divisão.');
+  if (c.warn && !(d.reembolsoDe && (d.minhaParte === null || d.minhaParte === undefined))) return toast('Os valores não fecham com o total. Confira a divisão.');
 
   // estorno/desconto (valor negativo) não é dividido: fica como gasto só seu
   const estorno = c.amount < 0;
@@ -977,11 +938,15 @@ function saveDraft() {
   const revisado = mudou ? true : !!d.revisado;
   const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local, revisado, data: d.data || undefined };
   if (d.reembolsoDe) {
-    // cartão de outra pessoa: só guarda a parte que é sua (se ela dividir com você)
-    data.participants = [];
-    data.meFixed = undefined;
-    data.minhaParte = d.minhaParte === null || d.minhaParte === undefined ? undefined : parseMoney(d.minhaParte);
-    if (data.minhaParte && data.minhaParte > c.amount) return toast('Sua parte não pode ser maior que o valor.');
+    // cartão de outra pessoa: guarda a divisão completa e a sua parte calculada
+    const dividido = d.minhaParte !== null && d.minhaParte !== undefined;
+    if (!dividido) {
+      data.participants = [];
+      data.meFixed = undefined;
+      data.minhaParte = undefined;
+    } else {
+      data.minhaParte = c.mine;
+    }
   }
   if (local && d.origem) {
     // lembra o nome desse estabelecimento e aplica aos outros gastos com o mesmo nome na fatura
@@ -1156,9 +1121,15 @@ document.addEventListener('click', (ev) => {
     }
     if (t.hasAttribute('data-paid')) { ui.draft.paid = !ui.draft.paid; return renderSheet(); }
     if (t.hasAttribute('data-revisado')) { ui.draft.revisado = !ui.draft.revisado; return renderSheet(); }
-    if (t.hasAttribute('data-semdivisao')) { ui.draft.minhaParte = null; return renderSheet(); }
-    if (t.hasAttribute('data-comdivisao')) { ui.draft.minhaParte = String(Math.round((parseMoney(ui.draft.amount) / 2) * 100) / 100); return renderSheet(); }
-    if (t.hasAttribute('data-metade')) { ui.draft.minhaParte = String(Math.round((parseMoney(ui.draft.amount) / 2) * 100) / 100); return renderSheet(); }
+    if (t.hasAttribute('data-semdivisao')) {
+      ui.draft.sel = {}; ui.draft.meVal = null; ui.draft.minhaParte = null;
+      return renderSheet();
+    }
+    if (t.hasAttribute('data-comdivisao')) {
+      // a adicional entra como uma das partes (igual por padrão); você e outras pessoas podem ser ajustadas
+      ui.draft.sel = { [ui.draft.reembolsoDe]: null }; ui.draft.meVal = null; ui.draft.minhaParte = '0';
+      return renderSheet();
+    }
     if (t.hasAttribute('data-save')) return saveDraft();
     if (t.hasAttribute('data-delete')) return deleteDraft();
   }
