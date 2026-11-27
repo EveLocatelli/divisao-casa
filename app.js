@@ -119,6 +119,24 @@ const save = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
 
 /* ---------- cálculos ---------- */
 // quanto cada pessoa deve neste lançamento
+// Reparte o valor em centavos exatos. O que sobra de centavo vai para uma pessoa só
+// (por padrão, você; pode ser trocado na tela). Assim a soma sempre fecha.
+function dividePartes({ amount, fixedSum, meFixed, autoIds, meAuto, centavoPara }) {
+  const restC = Math.round((amount - fixedSum - (meFixed || 0)) * 100);
+  const grupo = [...autoIds, ...(meAuto ? ['me'] : [])];
+  const out = {};
+  if (!grupo.length) return { out, restC, grupo, dono: null, extraC: 0 };
+  const base = Math.floor(restC / grupo.length);
+  const extraC = restC - base * grupo.length;
+  grupo.forEach((k) => (out[k] = base));
+  // padrão: o centavo vai para a outra pessoa do grupo (não para você); pode ser trocado na tela
+  const outraPessoa = grupo.find((k) => k !== 'me');
+  const dono = grupo.includes(centavoPara) ? centavoPara : (outraPessoa || 'me');
+  out[dono] += extraC;
+  Object.keys(out).forEach((k) => (out[k] = out[k] / 100));
+  return { out, restC, grupo, dono, extraC };
+}
+
 function shareMap(e) {
   const map = {};
   const ps = e.participants || [];
@@ -127,12 +145,12 @@ function shareMap(e) {
   const eqPs = ps.filter((p) => p.fixed === undefined || p.fixed === null);
   fixedPs.forEach((p) => (map[p.id] = r2(p.fixed)));
   const meFixo = e.meFixed !== undefined && e.meFixed !== null;
-  const rest = r2(e.amount - fixedPs.reduce((a, p) => a + r2(p.fixed), 0) - (meFixo ? e.meFixed : 0));
-  const divisores = eqPs.length + (meFixo ? 0 : 1);
-  if (eqPs.length) {
-    const each = r2(Math.max(rest, 0) / divisores);
-    eqPs.forEach((p) => (map[p.id] = each));
-  }
+  const fixedSum = fixedPs.reduce((a, p) => a + r2(p.fixed), 0);
+  const { out } = dividePartes({
+    amount: e.amount, fixedSum, meFixed: meFixo ? e.meFixed : 0,
+    autoIds: eqPs.map((p) => p.id), meAuto: !meFixo, centavoPara: e.centavoPara,
+  });
+  eqPs.forEach((p) => (map[p.id] = out[p.id]));
   return map;
 }
 
@@ -458,7 +476,7 @@ function openEditor(id, source) {
     const sel = {};
     e.participants.forEach((p) => (sel[p.id] = p.fixed === undefined || p.fixed === null ? null : String(p.fixed)));
     const meVal = e.meFixed !== undefined && e.meFixed !== null ? String(e.meFixed) : null;
-    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null };
+    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null, centavoPara: e.centavoPara || 'me' };
   } else {
     const src = source || ui.lancSub;
     ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null };
@@ -471,6 +489,7 @@ function openEditor(id, source) {
 //  - outras pessoas: valor fixo (sel = string) ou igual (sel = null)
 //  - você: igual (meVal = null) ou valor fixo (meVal = string)
 //  - o que sobra depois dos fixos é dividido por igual entre os "igual" (e você, se estiver em igual)
+// Regra única de divisão (a mesma usada para salvar)
 function computeDraft(d) {
   const amount = parseMoney(d.amount);
   const ids = Object.keys(d.sel);
@@ -479,13 +498,17 @@ function computeDraft(d) {
   const somaFixos = r2(fixedVals.reduce((a, [, v]) => a + v, 0));
   const meAuto = d.meVal === null || d.meVal === undefined;
   const meFixo = meAuto ? 0 : parseMoney(d.meVal);
+  const part = dividePartes({ amount, fixedSum: somaFixos, meFixed: meFixo, autoIds, meAuto, centavoPara: d.centavoPara });
+  const mine = meAuto ? (part.out.me !== undefined ? part.out.me : r2(amount - somaFixos)) : meFixo;
   const rest = r2(amount - somaFixos - meFixo);
-  const divisores = autoIds.length + (meAuto ? 1 : 0);
-  const each = divisores ? r2(rest / divisores) : 0;
-  const mine = meAuto ? (divisores ? each : r2(amount - somaFixos)) : meFixo;
-  const soma = r2(somaFixos + (meAuto ? (divisores ? each * (divisores) : 0) : meFixo) + 0);
-  const sobra = r2(amount - somaFixos - meFixo - (divisores ? each * divisores : 0));
-  return { amount, ids, autoIds, fixedVals, meAuto, meFixo, each, mine, rest, divisores, sobra, somaFixos, warn: rest < -0.009 || Math.abs(sobra) > 0.009 };
+  const semGrupo = part.grupo.length === 0;
+  const sobra = semGrupo ? r2(amount - somaFixos - meFixo) : 0;
+  return {
+    amount, ids, autoIds, fixedVals, meAuto, meFixo, mine, rest, sobra,
+    eachVal: part.out, grupo: part.grupo, centavoDono: part.dono, extraC: part.extraC,
+    divisores: part.grupo.length, somaFixos,
+    warn: rest < -0.009 || (semGrupo && Math.abs(sobra) > 0.009),
+  };
 }
 
 function draftPreviewHTML() {
@@ -493,9 +516,13 @@ function draftPreviewHTML() {
   const c = computeDraft(d);
   if (!(c.amount > 0)) return { html: 'Digite o valor para ver a divisão.', warn: false };
   if (c.rest < -0.009) return { html: `Os valores fixos passam do total em <b>${fmt(-c.rest)}</b>.`, warn: true };
-  if (c.divisores === 0 && Math.abs(c.rest) > 0.009) return { html: `Faltam <b>${fmt(c.rest)}</b> para fechar o total.`, warn: true };
-  if (Math.abs(c.sobra) > 0.009) return { html: `Sobram <b>${fmt(c.sobra)}</b> sem ninguém. Ajuste os valores.`, warn: true };
-  return { html: `✓ Fecha com o total de <b>${fmt(c.amount)}</b>`, warn: false };
+  if (c.divisores === 0 && Math.abs(c.sobra) > 0.009) return { html: `Faltam <b>${fmt(c.sobra)}</b> para fechar o total.`, warn: true };
+  let html = `✓ Fecha com o total de <b>${fmt(c.amount)}</b>`;
+  if (c.extraC) {
+    const nome = c.centavoDono === 'me' ? 'Você' : personName(c.centavoDono);
+    html += `<br>1 centavo de arredondamento fica com <b>${esc(nome)}</b> <button class="mini" data-centavo>trocar</button>`;
+  }
+  return { html, warn: false };
 }
 
 function renderSheet() {
@@ -701,7 +728,7 @@ function expenseSheetHTML(d) {
       <div class="label">Quem paga quanto</div>
       <div class="pay-table">
         ${linha('Você', d.meVal !== null, d.meVal || '', 'data-mefixed', c.mine, 'me')}
-        ${selIds.map((id) => linha(personName(id), d.sel[id] !== null, d.sel[id] || '', `data-fixed="${id}"`, c.each, id)).join('')}
+        ${selIds.map((id) => linha(personName(id), d.sel[id] !== null, d.sel[id] || '', `data-fixed="${id}"`, c.eachVal[id], id)).join('')}
       </div>` : ''}
 
       <div class="quick">
@@ -768,7 +795,7 @@ function updatePreview() {
   const c = computeDraft(d);
   document.querySelectorAll('[data-autoval]').forEach((span) => {
     const k = span.dataset.autoval;
-    span.textContent = fmt(k === 'me' ? c.mine : c.each);
+    span.textContent = fmt(k === 'me' ? c.mine : c.eachVal[k]);
   });
 }
 
@@ -789,7 +816,7 @@ function saveDraft() {
 
   const participants = c.ids.map((id) => (d.sel[id] === null ? { id } : { id, fixed: parseMoney(d.sel[id]) }));
   const meFixed = d.meVal === null || d.meVal === undefined ? undefined : parseMoney(d.meVal);
-  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed };
+  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined };
 
   if (d.id) {
     const idx = state.expenses.findIndex((e) => e.id === d.id);
@@ -917,6 +944,13 @@ document.addEventListener('click', (ev) => {
     }
     if (t.hasAttribute('data-mekind')) {
       ui.draft.meVal = ui.draft.meVal === null ? '' : null;
+      return renderSheet();
+    }
+    if (t.hasAttribute('data-centavo')) {
+      const c = computeDraft(ui.draft);
+      const fila = c.grupo;
+      const i = fila.indexOf(c.centavoDono);
+      ui.draft.centavoPara = fila[(i + 1) % fila.length];
       return renderSheet();
     }
     if (t.hasAttribute('data-equal')) {
