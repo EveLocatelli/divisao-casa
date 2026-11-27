@@ -220,7 +220,7 @@ function chaveUnica(it, holderKey) {
 }
 
 /* Lista o que será importado, sem alterar nada */
-function planejaImportacao(parsed, expenses, month, holderOwners) {
+function planejaImportacao(parsed, expenses, month, holderOwners, cardOwners = {}) {
   const plano = [];
   const contaExistente = {};
   expenses.forEach((e) => {
@@ -230,7 +230,7 @@ function planejaImportacao(parsed, expenses, month, holderOwners) {
   const contaArquivo = {};
 
   parsed.sections.forEach((s) => {
-    const owner = holderOwners[s.holderKey] || 'eu';
+    const owner = cardOwners[s.card] || holderOwners[s.holderKey] || 'eu';
     s.items.forEach((it) => {
       if (it.inst) {
         const key = chaveParcela(it, s.holderKey);

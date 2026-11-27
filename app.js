@@ -209,6 +209,7 @@ function participantsLabel(e) {
 /* ---------- estado de tela ---------- */
 const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null, fatFiltro: 'eu', fatStatus: 'todos', fatOrdem: 'data' };
 state.holderOwners = state.holderOwners || {};
+state.cardOwners = state.cardOwners || {};
 
 /* ---------- render: início ---------- */
 function renderHome() {
@@ -346,7 +347,7 @@ function itemHTML(e) {
 function renderLancamentos() {
   const isConta = ui.lancSub === 'conta';
   const base = expensesOf(ui.month).filter((e) => e.source === ui.lancSub);
-  let list = isConta ? base : base.filter((e) => donoOk(e, ui.fatFiltro));
+  let list = base;
   if (!isConta) {
     if (ui.fatStatus === 'revisados') list = list.filter((e) => e.revisado);
     if (ui.fatStatus === 'nao') list = list.filter((e) => !e.revisado);
@@ -368,7 +369,6 @@ function renderLancamentos() {
       <button data-sub="fatura" class="${!isConta ? 'on' : ''}">Fatura</button>
     </div>
 
-    ${!isConta ? filtroFaturaHTML(base) : ''}
     ${!isConta ? controlesRevisadoHTML() : ''}
 
     ${list.length ? `<button class="btn soft" data-markgroup="${ui.lancSub}" data-value="${todasPagas ? '0' : '1'}">${todasPagas ? 'Desmarcar tudo como não pago' : (isConta ? 'Marcar contas do mês como pagas' : 'Marcar fatura do mês como paga')}</button>` : ''}
@@ -643,20 +643,20 @@ async function onPdfEscolhido(file) {
 }
 
 function importSheetHTML(d) {
-  const plano = planejaImportacao(d.parsed, state.expenses, d.month, state.holderOwners);
+  const plano = planejaImportacao(d.parsed, state.expenses, d.month, state.holderOwners, state.cardOwners);
   const novos = plano.filter((p) => p.status === 'novo');
   const ja = plano.filter((p) => p.status === 'ja').length;
   const creditos = novos.filter((p) => p.it.credit).length;
   const totalNovo = r2(novos.reduce((a, p) => a + (p.it.credit ? -p.it.amount : p.it.amount), 0));
 
-  // um bloco por titular (pode ter vários cartões virtuais)
-  const titulares = {};
-  d.parsed.sections.forEach((s) => {
-    const t = titulares[s.holderKey] || (titulares[s.holderKey] = { holder: s.holder, holderKey: s.holderKey, cards: new Set(), count: 0, total: 0 });
-    t.cards.add(s.card);
-    t.count += s.items.filter((i) => !i.credit).length;
-    t.total += s.items.filter((i) => !i.credit).reduce((a, i) => a + i.amount, 0);
+  // uma linha por cartão (final): cada cartão escolhe quem é o dono
+  const cartoes = {};
+  d.parsed.sections.forEach((sec) => {
+    const c = cartoes[sec.card] || (cartoes[sec.card] = { card: sec.card, holder: sec.holder, holderKey: sec.holderKey, count: 0, total: 0 });
+    c.count += sec.items.filter((i) => !i.credit).length;
+    c.total += sec.items.filter((i) => !i.credit).reduce((a, i) => a + i.amount, 0);
   });
+  const donoAtual = (c) => state.cardOwners[c.card] || state.holderOwners[c.holderKey] || 'eu';
   const conf = conferir(d.parsed).filter((c) => c.subtotal !== undefined);
   const confOk = conf.filter((c) => c.ok).length;
 
@@ -668,12 +668,12 @@ function importSheetHTML(d) {
       <p class="sub" style="margin-top:-6px">${esc(d.fileName)} · entra em ${monthLabel(d.month).toLowerCase()}</p>
 
       <div class="label">De quem é cada titular?</div>
-      ${Object.values(titulares).filter((t) => t.count > 0).map((t) => `
+      ${Object.values(cartoes).filter((c) => c.count > 0).map((c) => `
         <div class="fixed-row">
-          <span><b>${esc(t.holder)}</b><br><small style="color:var(--muted)">cartões final ${[...t.cards].join(', ')} · ${t.count} lançamentos · ${fmt(t.total)}</small></span>
-          <select data-owner="${esc(t.holderKey)}" class="owner-select">
-            <option value="eu" ${(state.holderOwners[t.holderKey] || 'eu') === 'eu' ? 'selected' : ''}>Eu</option>
-            ${state.people.map((p) => `<option value="${p.id}" ${state.holderOwners[t.holderKey] === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          <span><b>Cartão final ${esc(c.card)}</b><br><small style="color:var(--muted)">${esc(c.holder)} · ${c.count} lançamentos · ${fmt(c.total)}</small></span>
+          <select data-owner="${esc(c.card)}" data-holder="${esc(c.holderKey)}" class="owner-select">
+            <option value="eu" ${donoAtual(c) === 'eu' ? 'selected' : ''}>Eu</option>
+            ${state.people.map((p) => `<option value="${p.id}" ${donoAtual(c) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
             <option value="__nova__">+ Adicionar pessoa…</option>
           </select>
         </div>`).join('')}
@@ -700,7 +700,7 @@ function importSheetHTML(d) {
 
 function importarFatura() {
   const d = ui.idraft;
-  const plano = planejaImportacao(d.parsed, state.expenses, d.month, state.holderOwners);
+  const plano = planejaImportacao(d.parsed, state.expenses, d.month, state.holderOwners, state.cardOwners);
   let n = 0;
   plano.filter((p) => p.status === 'novo').forEach((p) => {
     // estornos e descontos entram como valor negativo: reduzem o gasto
@@ -1125,17 +1125,17 @@ document.addEventListener('change', (ev) => {
     }
     ui.draft.category = el.value;
   }
-  if (el.dataset.ford) { ui.fatOrdem = el.value; return render(); }
+  if (el.hasAttribute('data-ford')) { ui.fatOrdem = el.value; return render(); }
   if (el.id === 'pdfInput') {
     const file = el.files && el.files[0];
     el.value = '';
     onPdfEscolhido(file);
   }
   if (el.dataset.owner) {
-    const key = el.dataset.owner;
+    const card = el.dataset.owner;
     if (el.value === '__nova__') {
       // cria a pessoa no cadastro único, ou reaproveita se o nome já existe
-      const sugerido = titleCase(key);
+      const sugerido = titleCase(el.dataset.holder || '');
       const nome = (prompt('Nome da pessoa:', sugerido) || '').trim();
       if (!nome) return renderSheet(); // cancelou: volta para a escolha anterior
       let pessoa = state.people.find((p) => normName(p.name) === normName(nome));
@@ -1144,13 +1144,14 @@ document.addEventListener('change', (ev) => {
         state.people.push(pessoa);
         toast(`${nome} adicionada às pessoas ✨`);
       }
-      state.holderOwners[key] = pessoa.id;
+      state.cardOwners[card] = pessoa.id;
       save();
       return renderSheet();
     }
-    // guarda a escolha para as próximas importações
-    state.holderOwners[key] = el.value;
+    // guarda a escolha do cartão para as próximas importações
+    state.cardOwners[card] = el.value;
     save();
+    return renderSheet();
   }
 });
 
