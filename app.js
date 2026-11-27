@@ -207,7 +207,7 @@ function participantsLabel(e) {
 }
 
 /* ---------- estado de tela ---------- */
-const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null, fatFiltro: 'eu' };
+const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null, fatFiltro: 'eu', fatStatus: 'todos', fatOrdem: 'data' };
 state.holderOwners = state.holderOwners || {};
 
 /* ---------- render: início ---------- */
@@ -280,6 +280,37 @@ function donoOk(e, filtro) {
   return filtro === 'todos' || donoDoLancamento(e) === filtro;
 }
 
+// data para ordenar: a data da compra; se não tiver, o começo do mês da fatura
+function dataDaCompra(e) {
+  if (e.data) return e.data;
+  if (e.purchaseDate) return isoDeDiaMes(e.purchaseDate, e.month);
+  return `${e.month}-01`;
+}
+
+function comparadorFatura(a, b) {
+  switch (ui.fatOrdem) {
+    case 'recente': return dataDaCompra(b).localeCompare(dataDaCompra(a));
+    case 'revisados': return (b.revisado ? 1 : 0) - (a.revisado ? 1 : 0) || dataDaCompra(a).localeCompare(dataDaCompra(b));
+    case 'naorevisados': return (a.revisado ? 1 : 0) - (b.revisado ? 1 : 0) || dataDaCompra(a).localeCompare(dataDaCompra(b));
+    default: return dataDaCompra(a).localeCompare(dataDaCompra(b));
+  }
+}
+
+function controlesRevisadoHTML() {
+  return `<div class="chips" style="margin-bottom:8px">
+    ${[['todos', 'Todos'], ['revisados', 'Revisados'], ['nao', 'Não revisados']].map(([id, label]) =>
+      `<button class="chip ${ui.fatStatus === id ? 'on' : ''}" data-fstatus="${id}">${label}</button>`).join('')}
+  </div>
+  <label class="field" style="margin-bottom:12px">Ordenar por
+    <select data-ford>
+      <option value="data" ${ui.fatOrdem === 'data' ? 'selected' : ''}>Data da compra (mais antiga primeiro)</option>
+      <option value="recente" ${ui.fatOrdem === 'recente' ? 'selected' : ''}>Data da compra (mais recente primeiro)</option>
+      <option value="revisados" ${ui.fatOrdem === 'revisados' ? 'selected' : ''}>Revisados primeiro</option>
+      <option value="naorevisados" ${ui.fatOrdem === 'naorevisados' ? 'selected' : ''}>Não revisados primeiro</option>
+    </select>
+  </label>`;
+}
+
 /* ---------- render: lançamentos ---------- */
 // nome do lançamento; se for parcela, mostra "· 7/12"
 // "28/10" da fatura -> "2026-10-28"; se a compra for de mês posterior ao da fatura, é do ano anterior
@@ -315,7 +346,12 @@ function itemHTML(e) {
 function renderLancamentos() {
   const isConta = ui.lancSub === 'conta';
   const base = expensesOf(ui.month).filter((e) => e.source === ui.lancSub);
-  const list = isConta ? base : base.filter((e) => donoOk(e, ui.fatFiltro));
+  let list = isConta ? base : base.filter((e) => donoOk(e, ui.fatFiltro));
+  if (!isConta) {
+    if (ui.fatStatus === 'revisados') list = list.filter((e) => e.revisado);
+    if (ui.fatStatus === 'nao') list = list.filter((e) => !e.revisado);
+    list = [...list].sort(comparadorFatura);
+  }
   const s = summarize(list);
   const todasPagas = list.length > 0 && list.every((e) => e.paid);
   const nomeGrupo = isConta ? 'Contas da casa' : 'Fatura do cartão';
@@ -333,6 +369,7 @@ function renderLancamentos() {
     </div>
 
     ${!isConta ? filtroFaturaHTML(base) : ''}
+    ${!isConta ? controlesRevisadoHTML() : ''}
 
     ${list.length ? `<button class="btn soft" data-markgroup="${ui.lancSub}" data-value="${todasPagas ? '0' : '1'}">${todasPagas ? 'Desmarcar tudo como não pago' : (isConta ? 'Marcar contas do mês como pagas' : 'Marcar fatura do mês como paga')}</button>` : ''}
     ${!isConta ? '<button class="btn soft" data-import>📄 Importar fatura (PDF)</button>' : ''}
@@ -951,6 +988,7 @@ document.addEventListener('click', (ev) => {
   if (t.dataset.chart) { ui.chartMode = t.dataset.chart; return render(); }
   if (t.dataset.markgroup) return markGroup(t.dataset.markgroup, t.dataset.value === '1');
   if (t.dataset.ffiltro) { ui.fatFiltro = t.dataset.ffiltro; return render(); }
+  if (t.dataset.fstatus) { ui.fatStatus = t.dataset.fstatus; return render(); }
   if (t.dataset.open) return openEditor(t.dataset.open);
   if (t.dataset.new) return openEditor(null, t.dataset.new);
   if (t.dataset.pay) return openPayment(t.dataset.pay);
@@ -1087,6 +1125,7 @@ document.addEventListener('change', (ev) => {
     }
     ui.draft.category = el.value;
   }
+  if (el.dataset.ford) { ui.fatOrdem = el.value; return render(); }
   if (el.id === 'pdfInput') {
     const file = el.files && el.files[0];
     el.value = '';
