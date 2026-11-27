@@ -132,7 +132,7 @@ function shareMap(e) {
   return map;
 }
 
-const mineOf = (e) => r2(e.amount - Object.values(shareMap(e)).reduce((a, b) => a + b, 0));
+const mineOf = (e) => (e.reembolsoDe ? 0 : r2(e.amount - Object.values(shareMap(e)).reduce((a, b) => a + b, 0)));
 const personName = (id) => (state.people.find((p) => p.id === id) || { name: 'Pessoa removida' }).name;
 const expensesOf = (m) => state.expenses.filter((e) => e.month === m);
 
@@ -143,10 +143,25 @@ function balances() {
     Object.entries(shareMap(e)).forEach(([id, v]) => (owed[id] = r2((owed[id] || 0) + v)));
   });
   const received = {};
-  state.payments.forEach((p) => (received[p.personId] = r2((received[p.personId] || 0) + p.amount)));
+  state.payments.filter((p) => p.kind !== 'fatura').forEach((p) => (received[p.personId] = r2((received[p.personId] || 0) + p.amount)));
   const bal = {};
   state.people.forEach((p) => (bal[p.id] = r2((owed[p.id] || 0) - (received[p.id] || 0))));
   return bal;
+}
+
+// fatura do cartão de uma pessoa (os gastos no cartão dela): quanto ela ainda deve no mês
+function cartaoPendente(personId, month) {
+  const devido = state.expenses
+    .filter((e) => e.reembolsoDe === personId && e.month === month)
+    .reduce((a, e) => a + e.amount, 0);
+  const pago = state.payments
+    .filter((p) => p.kind === 'fatura' && p.personId === personId && p.month === month)
+    .reduce((a, p) => a + p.amount, 0);
+  return r2(devido - pago);
+}
+
+function mesesComCartao(personId) {
+  return [...new Set(state.expenses.filter((e) => e.reembolsoDe === personId).map((e) => e.month))].sort();
 }
 
 function summarize(list) {
@@ -161,6 +176,7 @@ function summarize(list) {
 }
 
 function participantsLabel(e) {
+  if (e.reembolsoDe) return `cartão de ${personName(e.reembolsoDe).split(' ')[0]} · ela paga a fatura`;
   if (!e.participants.length) return 'Só seu';
   return e.participants.map((p) => {
     const nome = personName(p.id).split(' ')[0];
@@ -203,6 +219,20 @@ function renderHome() {
         ? [...devendo.map((p) => saldoItem(p, bal[p.id], 'te deve')), ...eVoce.map((p) => saldoItem(p, bal[p.id], 'você deve'))].join('')
         : '<div class="empty">Ninguém com saldo em aberto 🌸</div>'}
     </div>
+
+    ${(() => {
+      const cartoes = state.people.map((p) => ({ p, v: cartaoPendente(p.id, ui.month) })).filter((x) => x.v > 0.009);
+      if (!cartoes.length) return '';
+      return `<h2>Faturas de cartão deste mês</h2>
+        <div class="card-list">
+          ${cartoes.map(({ p, v }) => `
+            <div class="item">
+              <div class="dot" style="background:var(--lav)">${esc(initials(p.name))}</div>
+              <div class="info"><b>${esc(p.name)}</b><span>paga a fatura do próprio cartão (separado da divisão)</span></div>
+              <div class="amt"><b>${fmt(v)}</b></div>
+            </div>`).join('')}
+        </div>`;
+    })()}
 
     <h2>Últimos lançamentos</h2>
     <div class="card-list">
@@ -372,12 +402,17 @@ function renderPeople() {
     <div class="card-list">
       ${state.people.map((p) => {
         const v = bal[p.id] || 0;
-        const legenda = Math.abs(v) < 0.01 ? 'em dia' : v > 0 ? `te deve ${fmt(v)}` : `você deve ${fmt(-v)}`;
+        const legenda = Math.abs(v) < 0.01 ? 'divisão em dia' : v > 0 ? `divisão: te deve ${fmt(v)}` : `divisão: você deve ${fmt(-v)}`;
+        const cp = cartaoPendente(p.id, ui.month);
+        const cartaoTxt = cp > 0.009 ? `<br><small>fatura do cartão de ${monthLabel(ui.month).toLowerCase()}: deve ${fmt(cp)}</small>` : '';
         return `
           <div class="person">
             <div class="avatar">${esc(initials(p.name))}</div>
-            <div class="info"><b>${esc(p.name)}</b><span>${legenda}</span></div>
-            <button class="chip" data-pay="${p.id}">+ pagamento</button>
+            <div class="info"><b>${esc(p.name)}</b><span>${legenda}${cartaoTxt}</span></div>
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <button class="chip" data-pay="${p.id}">+ pagamento</button>
+              ${cp > 0.009 ? `<button class="chip on" data-payfatura="${p.id}">pagar fatura</button>` : ''}
+            </div>
           </div>`;
       }).join('')}
     </div>
@@ -387,7 +422,7 @@ function renderPeople() {
       ${pays.length ? pays.map((p) => `
         <div class="item">
           <div class="dot" style="background:var(--mint)">✓</div>
-          <div class="info"><b>${esc(personName(p.personId))} · ${fmt(p.amount)}</b><span>${formatDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}</span></div>
+          <div class="info"><b>${esc(personName(p.personId))} · ${fmt(p.amount)}</b><span>${p.kind === 'fatura' ? 'fatura do cartão de ' + monthLabel(p.month).toLowerCase() : 'divisão de contas'} · ${formatDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}</span></div>
           <button class="icon-btn" data-pdel="${p.id}" aria-label="Excluir pagamento">×</button>
         </div>`).join('') : '<div class="empty">Nenhum pagamento registrado.</div>'}
     </div>
@@ -581,7 +616,8 @@ function importarFatura() {
       category: guessCategoria(p.it.merchant),
       amount,
       paid: false,
-      participants: p.owner === 'eu' ? [] : [{ id: p.owner, fixed: amount }],
+      participants: [],
+      reembolsoDe: p.owner !== 'eu' ? p.owner : undefined,
       importKey: p.key,
       inst: p.it.inst,
       holder: p.s.holderKey,
@@ -664,6 +700,18 @@ function paymentSheetHTML(p) {
           ${state.people.map((x) => `<option value="${x.id}" ${x.id === p.personId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
         </select>
       </label>
+      <label class="field">O que está sendo pago
+        <select data-pfield="kind">
+          <option value="divisao" ${p.kind !== 'fatura' ? 'selected' : ''}>Divisão de contas</option>
+          <option value="fatura" ${p.kind === 'fatura' ? 'selected' : ''}>Fatura do cartão dela</option>
+        </select>
+      </label>
+      ${p.kind === 'fatura' ? `
+      <label class="field">Mês da fatura
+        <select data-pfield="month">
+          ${[...new Set([...mesesComCartao(p.personId), p.month])].sort().map((m) => `<option value="${m}" ${m === p.month ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}
+        </select>
+      </label>` : ''}
       <label class="field">Valor (R$)
         <input data-pfield="amount" inputmode="decimal" value="${esc(p.amount)}" placeholder="0,00" />
       </label>
@@ -728,9 +776,11 @@ function deleteDraft() {
 }
 
 /* ---------- sheet: pagamento ---------- */
-function openPayment(personId) {
+function openPayment(personId, kind = 'divisao') {
   ui.draft = null;
-  ui.pdraft = { personId, amount: '', date: todayISO(), note: '' };
+  const month = ui.month;
+  const amount = kind === 'fatura' ? String(cartaoPendente(personId, month)) : '';
+  ui.pdraft = { personId, amount, date: todayISO(), note: '', kind, month };
   renderSheet();
 }
 
@@ -739,7 +789,7 @@ function savePayment() {
   const amount = parseMoney(p.amount);
   if (!(amount > 0)) return toast('Digite um valor maior que zero.');
   if (!p.date) return toast('Escolha a data do pagamento.');
-  state.payments.push({ id: uid(), personId: p.personId, amount, date: p.date, note: p.note.trim() });
+  state.payments.push({ id: uid(), personId: p.personId, amount, date: p.date, note: p.note.trim(), kind: p.kind || 'divisao', month: p.kind === 'fatura' ? p.month : undefined });
   save();
   ui.pdraft = null;
   renderSheet();
@@ -789,6 +839,7 @@ document.addEventListener('click', (ev) => {
   if (t.dataset.open) return openEditor(t.dataset.open);
   if (t.dataset.new) return openEditor(null, t.dataset.new);
   if (t.dataset.pay) return openPayment(t.dataset.pay);
+  if (t.dataset.payfatura) return openPayment(t.dataset.payfatura, 'fatura');
   if (t.dataset.pdel) {
     if (!confirm('Excluir este pagamento?')) return;
     state.payments = state.payments.filter((p) => p.id !== t.dataset.pdel);
@@ -854,7 +905,14 @@ document.addEventListener('input', (ev) => {
 
 document.addEventListener('change', (ev) => {
   const el = ev.target;
-  if (ui.pdraft && el.dataset.pfield) ui.pdraft[el.dataset.pfield] = el.value;
+  if (ui.pdraft && el.dataset.pfield) {
+    ui.pdraft[el.dataset.pfield] = el.value;
+    if (el.dataset.pfield === 'kind' || el.dataset.pfield === 'month') {
+      if (ui.pdraft.kind === 'fatura') ui.pdraft.amount = String(cartaoPendente(ui.pdraft.personId, ui.pdraft.month));
+      else ui.pdraft.amount = '';
+      renderSheet();
+    }
+  }
   if (ui.draft && el.dataset.field === 'category') ui.draft.category = el.value;
   if (el.id === 'pdfInput') {
     const file = el.files && el.files[0];
