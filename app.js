@@ -207,7 +207,7 @@ function participantsLabel(e) {
 }
 
 /* ---------- estado de tela ---------- */
-const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null, fatFiltro: 'eu', fatStatus: 'todos', fatOrdem: 'data' };
+const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null, fatFiltro: 'todos', fatStatus: 'todos', fatOrdem: 'data' };
 state.holderOwners = state.holderOwners || {};
 state.cardOwners = state.cardOwners || {};
 
@@ -275,7 +275,7 @@ function saldoItem(p, valor, legenda) {
 
 // dono do lançamento: o titular do cartão (se veio de fatura importada) ou você
 function donoDoLancamento(e) {
-  return e.holder ? (state.holderOwners[e.holder] || 'eu') : 'eu';
+  return (e.card && state.cardOwners[e.card]) || (e.holder && state.holderOwners[e.holder]) || 'eu';
 }
 function donoOk(e, filtro) {
   return filtro === 'todos' || donoDoLancamento(e) === filtro;
@@ -347,7 +347,7 @@ function itemHTML(e) {
 function renderLancamentos() {
   const isConta = ui.lancSub === 'conta';
   const base = expensesOf(ui.month).filter((e) => e.source === ui.lancSub);
-  let list = base;
+  let list = base.filter((e) => donoOk(e, ui.fatFiltro));
   if (!isConta) {
     if (ui.fatStatus === 'revisados') list = list.filter((e) => e.revisado);
     if (ui.fatStatus === 'nao') list = list.filter((e) => !e.revisado);
@@ -369,6 +369,7 @@ function renderLancamentos() {
       <button data-sub="fatura" class="${!isConta ? 'on' : ''}">Fatura</button>
     </div>
 
+    ${!isConta ? filtroFaturaHTML(base) : ''}
     ${!isConta ? controlesRevisadoHTML() : ''}
 
     ${list.length ? `<button class="btn soft" data-markgroup="${ui.lancSub}" data-value="${todasPagas ? '0' : '1'}">${todasPagas ? 'Desmarcar tudo como não pago' : (isConta ? 'Marcar contas do mês como pagas' : 'Marcar fatura do mês como paga')}</button>` : ''}
@@ -383,13 +384,11 @@ function renderLancamentos() {
 }
 
 function filtroFaturaHTML(base) {
-  const donos = [...new Set(base.map(donoDoLancamento))].filter((d) => d !== 'eu');
-  const opcoes = [
-    { id: 'eu', label: 'Meus' },
-    ...donos.map((id) => ({ id, label: personName(id) })),
-    { id: 'todos', label: 'Todos' },
-  ];
-  return `<div class="chips" style="margin-bottom:12px">
+  const donos = [...new Set(base.map(donoDoLancamento))];
+  const opcoes = [{ id: 'todos', label: 'Todos' }];
+  if (donos.includes('eu')) opcoes.push({ id: 'eu', label: 'Meu cartão' });
+  donos.filter((d) => d !== 'eu').forEach((id) => opcoes.push({ id, label: `Cartão de ${personName(id)}` }));
+  return `<div class="chips" style="margin-bottom:8px">
     ${opcoes.map((o) => `<button class="chip ${ui.fatFiltro === o.id ? 'on' : ''}" data-ffiltro="${esc(o.id)}">${esc(o.label)}</button>`).join('')}
   </div>`;
 }
