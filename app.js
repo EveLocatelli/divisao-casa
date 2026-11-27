@@ -492,7 +492,13 @@ function openEditor(id, source) {
     ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null, local: '', origem: null, revisado: false, data: '' };
   }
   ui.pdraft = null;
+  if (ui.draft) ui.draft.snapshot = assinaturaRascunho(ui.draft);
   renderSheet();
+}
+
+// campos que contam como "mudança" (a marcação de revisado não entra)
+function assinaturaRascunho(d) {
+  return JSON.stringify({ t: d.title, a: d.amount, c: d.category, l: d.local, dt: d.data, sel: d.sel, mv: d.meVal, p: d.paid, cp: d.centavoPara });
 }
 
 // Regra única de divisão (a mesma usada para salvar):
@@ -849,7 +855,10 @@ function saveDraft() {
   const participants = estorno ? [] : c.ids.map((id) => (d.sel[id] === null ? { id } : { id, fixed: parseMoney(d.sel[id]) }));
   const meFixed = estorno || d.meVal === null || d.meVal === undefined ? undefined : parseMoney(d.meVal);
   const local = (d.local || '').trim() || undefined;
-  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local, revisado: !!d.revisado, data: d.data || undefined };
+  // editou algo num gasto já existente: marca como revisado automaticamente
+  const mudou = d.id && d.snapshot !== undefined && d.snapshot !== assinaturaRascunho(d);
+  const revisado = mudou ? true : !!d.revisado;
+  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local, revisado, data: d.data || undefined };
   if (local && d.origem) {
     // lembra o nome desse estabelecimento e aplica aos outros gastos com o mesmo nome na fatura
     const k = normName(d.origem);
