@@ -215,7 +215,7 @@ function participantsLabel(e) {
 }
 
 /* ---------- estado de tela ---------- */
-const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null, fatFiltro: 'todos', fatStatus: 'todos', fatOrdem: 'data' };
+const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null, fatFiltro: 'todos', fatStatus: 'todos', fatOrdem: 'data', busca: '' };
 state.holderOwners = state.holderOwners || {};
 state.cardOwners = state.cardOwners || {};
 
@@ -290,6 +290,11 @@ function saldoItem(p, valor, legenda) {
     </div>`;
 }
 
+// texto sem acento e sem maiúsculas, para buscar
+function normTexto(t) {
+  return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+
 // dono do lançamento: o titular do cartão (se veio de fatura importada) ou você
 function donoDoLancamento(e) {
   return (e.card && state.cardOwners[e.card]) || (e.holder && state.holderOwners[e.holder]) || 'eu';
@@ -315,11 +320,7 @@ function comparadorFatura(a, b) {
 }
 
 function controlesRevisadoHTML() {
-  return `<div class="chips" style="margin-bottom:8px">
-    ${[['todos', 'Todos'], ['revisados', 'Revisados'], ['nao', 'Não revisados']].map(([id, label]) =>
-      `<button class="chip ${ui.fatStatus === id ? 'on' : ''}" data-fstatus="${id}">${label}</button>`).join('')}
-  </div>
-  <label class="field" style="margin-bottom:12px">Ordenar por
+  return `<label class="field" style="margin-bottom:12px">Ordenar por
     <select data-ford>
       <option value="data" ${ui.fatOrdem === 'data' ? 'selected' : ''}>Data da compra (mais antiga primeiro)</option>
       <option value="recente" ${ui.fatOrdem === 'recente' ? 'selected' : ''}>Data da compra (mais recente primeiro)</option>
@@ -364,7 +365,9 @@ function itemHTML(e) {
 function renderLancamentos() {
   const isConta = ui.lancSub === 'conta';
   const base = expensesOf(ui.month).filter((e) => e.source === ui.lancSub);
-  let list = base.filter((e) => donoOk(e, ui.fatFiltro));
+  let list = isConta ? base : base.filter((e) => donoOk(e, ui.fatFiltro));
+  const q = normTexto(ui.busca);
+  if (q) list = list.filter((e) => normTexto([e.title, e.local, e.origem].filter(Boolean).join(' ')).includes(q));
   if (!isConta) {
     if (ui.fatStatus === 'revisados') list = list.filter((e) => e.revisado);
     if (ui.fatStatus === 'nao') list = list.filter((e) => !e.revisado);
@@ -385,6 +388,8 @@ function renderLancamentos() {
       <button data-sub="conta" class="${isConta ? 'on' : ''}">Contas da casa</button>
       <button data-sub="fatura" class="${!isConta ? 'on' : ''}">Fatura</button>
     </div>
+
+    <input type="search" class="search" data-busca placeholder="Buscar por nome..." value="${esc(ui.busca)}" />
 
     ${!isConta ? filtroFaturaHTML(base) : ''}
     ${!isConta ? controlesRevisadoHTML() : ''}
@@ -1170,6 +1175,13 @@ document.addEventListener('click', (ev) => {
 
 document.addEventListener('input', (ev) => {
   const el = ev.target;
+  if (el.hasAttribute && el.hasAttribute('data-busca')) {
+    ui.busca = el.value;
+    render();
+    const campo = document.querySelector('[data-busca]');
+    if (campo) { campo.focus(); campo.setSelectionRange(campo.value.length, campo.value.length); }
+    return;
+  }
   if (ui.draft) {
     if (el.dataset.field) ui.draft[el.dataset.field] = el.value;
     if (el.dataset.fixed) ui.draft.sel[el.dataset.fixed] = el.value;
