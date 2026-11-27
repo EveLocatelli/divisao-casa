@@ -126,9 +126,11 @@ function shareMap(e) {
   const fixedPs = ps.filter((p) => p.fixed !== undefined && p.fixed !== null);
   const eqPs = ps.filter((p) => p.fixed === undefined || p.fixed === null);
   fixedPs.forEach((p) => (map[p.id] = r2(p.fixed)));
-  const rest = r2(e.amount - fixedPs.reduce((a, p) => a + r2(p.fixed), 0));
+  const meFixo = e.meFixed !== undefined && e.meFixed !== null;
+  const rest = r2(e.amount - fixedPs.reduce((a, p) => a + r2(p.fixed), 0) - (meFixo ? e.meFixed : 0));
+  const divisores = eqPs.length + (meFixo ? 0 : 1);
   if (eqPs.length) {
-    const each = r2(Math.max(rest, 0) / (eqPs.length + 1));
+    const each = r2(Math.max(rest, 0) / divisores);
     eqPs.forEach((p) => (map[p.id] = each));
   }
   return map;
@@ -455,38 +457,45 @@ function openEditor(id, source) {
     if (!e) return;
     const sel = {};
     e.participants.forEach((p) => (sel[p.id] = p.fixed === undefined || p.fixed === null ? null : String(p.fixed)));
-    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, inst: e.inst || null };
+    const meVal = e.meFixed !== undefined && e.meFixed !== null ? String(e.meFixed) : null;
+    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null };
   } else {
     const src = source || ui.lancSub;
-    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {} };
+    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null };
   }
   ui.pdraft = null;
   renderSheet();
 }
 
+// Regra única de divisão (a mesma usada para salvar):
+//  - outras pessoas: valor fixo (sel = string) ou igual (sel = null)
+//  - você: igual (meVal = null) ou valor fixo (meVal = string)
+//  - o que sobra depois dos fixos é dividido por igual entre os "igual" (e você, se estiver em igual)
 function computeDraft(d) {
   const amount = parseMoney(d.amount);
   const ids = Object.keys(d.sel);
-  const fixedIds = ids.filter((id) => d.sel[id] !== null);
-  const eqIds = ids.filter((id) => d.sel[id] === null);
-  const fixedVals = fixedIds.map((id) => [id, parseMoney(d.sel[id])]);
-  const soma = r2(fixedVals.reduce((a, [, v]) => a + v, 0));
-  const rest = r2(amount - soma);
-  const each = eqIds.length ? r2(rest / (eqIds.length + 1)) : 0;
-  const mine = eqIds.length ? each : rest;
-  return { amount, ids, fixedVals, eqIds, each, mine, rest, warn: rest < 0 };
+  const autoIds = ids.filter((id) => d.sel[id] === null);
+  const fixedVals = ids.filter((id) => d.sel[id] !== null).map((id) => [id, parseMoney(d.sel[id])]);
+  const somaFixos = r2(fixedVals.reduce((a, [, v]) => a + v, 0));
+  const meAuto = d.meVal === null || d.meVal === undefined;
+  const meFixo = meAuto ? 0 : parseMoney(d.meVal);
+  const rest = r2(amount - somaFixos - meFixo);
+  const divisores = autoIds.length + (meAuto ? 1 : 0);
+  const each = divisores ? r2(rest / divisores) : 0;
+  const mine = meAuto ? (divisores ? each : r2(amount - somaFixos)) : meFixo;
+  const soma = r2(somaFixos + (meAuto ? (divisores ? each * (divisores) : 0) : meFixo) + 0);
+  const sobra = r2(amount - somaFixos - meFixo - (divisores ? each * divisores : 0));
+  return { amount, ids, autoIds, fixedVals, meAuto, meFixo, each, mine, rest, divisores, sobra, somaFixos, warn: rest < -0.009 || Math.abs(sobra) > 0.009 };
 }
 
 function draftPreviewHTML() {
   const d = ui.draft;
   const c = computeDraft(d);
   if (!(c.amount > 0)) return { html: 'Digite o valor para ver a divisão.', warn: false };
-  if (!c.ids.length) return { html: `Tudo é seu: <b>${fmt(c.amount)}</b>`, warn: false };
-  if (c.warn) return { html: 'A soma dos valores fixos passa do total.', warn: true };
-  const lines = [`Você: <b>${fmt(c.mine)}</b>`,
-    ...c.eqIds.map((id) => `${esc(personName(id))}: <b>${fmt(c.each)}</b> (igual)`),
-    ...c.fixedVals.map(([id, v]) => `${esc(personName(id))}: <b>${fmt(v)}</b> (fixo)`)];
-  return { html: lines.join('<br>'), warn: false };
+  if (c.rest < -0.009) return { html: `Os valores fixos passam do total em <b>${fmt(-c.rest)}</b>.`, warn: true };
+  if (c.divisores === 0 && Math.abs(c.rest) > 0.009) return { html: `Faltam <b>${fmt(c.rest)}</b> para fechar o total.`, warn: true };
+  if (Math.abs(c.sobra) > 0.009) return { html: `Sobram <b>${fmt(c.sobra)}</b> sem ninguém. Ajuste os valores.`, warn: true };
+  return { html: `✓ Fecha com o total de <b>${fmt(c.amount)}</b>`, warn: false };
 }
 
 function renderSheet() {
@@ -645,7 +654,21 @@ function expenseSheetHTML(d) {
   const title = d.id ? 'Editar' : 'Novo';
   const kind = isConta ? 'conta da casa' : 'gasto do cartão';
   const selIds = Object.keys(d.sel);
+  const c = computeDraft(d);
   const pv = draftPreviewHTML();
+  const primeiroNome = (id) => personName(id).split(' ')[0];
+
+  // linha de uma pessoa (ou de você) com valor fixo ou calculado
+  const linha = (nome, fixo, valorFixo, dataAttr, valorCalc, autoKey) => `
+    <div class="pay-row">
+      <span class="pay-name">${esc(nome)}</span>
+      <span class="pay-val">
+        ${fixo
+          ? `<input ${dataAttr} inputmode="decimal" value="${esc(valorFixo)}" placeholder="0,00" />`
+          : `<span class="auto" data-autoval="${autoKey}">${fmt(valorCalc)}</span>`}
+        <button class="mini ${fixo ? 'on' : ''}" ${dataAttr.replace('data-fixed', 'data-kind').replace('data-mefixed', 'data-mekind')}>${fixo ? 'fixo' : 'igual'}</button>
+      </span>
+    </div>`;
 
   return `
     <div class="sheet-backdrop" data-close></div>
@@ -662,31 +685,30 @@ function expenseSheetHTML(d) {
       </label>
       <label class="field">Categoria
         <select data-field="category">
-          ${todasCategorias().map((c) => `<option value="${c.id}" ${c.id === d.category ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+          ${todasCategorias().map((x) => `<option value="${x.id}" ${x.id === d.category ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}
           <option value="__nova__">+ Nova categoria…</option>
         </select>
       </label>
 
-      <div class="label">Quem divide com você? <span style="color:var(--muted)">(ninguém = só seu)</span></div>
+      <div class="label">Quem divide com você</div>
       <div class="chips">
         ${state.people.map((p) => `
           <button class="chip ${selIds.includes(p.id) ? 'on' : ''}" data-person="${p.id}">${esc(p.name)}</button>`).join('')}
         <button class="chip" data-newperson>+ Adicionar pessoa</button>
       </div>
 
-      ${selIds.length ? `
-        <div class="label">Como cada um paga <span style="color:var(--muted)">(toque para trocar)</span></div>
-        ${selIds.map((id) => {
-          const fixo = d.sel[id] !== null;
-          return `
-            <div class="fixed-row">
-              <span>${esc(personName(id))}</span>
-              <span class="row-right">
-                ${fixo ? `<input data-fixed="${id}" inputmode="decimal" value="${esc(d.sel[id])}" placeholder="0,00" />` : ''}
-                <button class="chip ${fixo ? 'on' : ''}" data-kind="${id}">${fixo ? 'valor fixo' : 'igual'}</button>
-              </span>
-            </div>`;
-        }).join('')}` : ''}
+      ${selIds.length || d.meVal !== null ? `
+      <div class="label">Quem paga quanto</div>
+      <div class="pay-table">
+        ${linha('Você', d.meVal !== null, d.meVal || '', 'data-mefixed', c.mine, 'me')}
+        ${selIds.map((id) => linha(personName(id), d.sel[id] !== null, d.sel[id] || '', `data-fixed="${id}"`, c.each, id)).join('')}
+      </div>` : ''}
+
+      <div class="quick">
+        <button class="chip" data-equal>Dividir igual</button>
+        <button class="chip" data-onlymine>Só meu</button>
+        ${selIds.map((id) => `<button class="chip" data-only="${id}">Só ${esc(primeiroNome(id))}</button>`).join('')}
+      </div>
 
       <div class="preview ${pv.warn ? 'warn' : ''}" id="preview">${pv.html}</div>
 
@@ -737,11 +759,17 @@ function paymentSheetHTML(p) {
 }
 
 function updatePreview() {
-  const el = document.getElementById('preview');
-  if (!el || !ui.draft) return;
+  const d = ui.draft;
+  if (!d) return;
   const pv = draftPreviewHTML();
-  el.innerHTML = pv.html;
-  el.classList.toggle('warn', pv.warn);
+  const el = document.getElementById('preview');
+  if (el) { el.innerHTML = pv.html; el.classList.toggle('warn', pv.warn); }
+  // atualiza os valores calculados (cinza) sem re-renderizar a tela inteira
+  const c = computeDraft(d);
+  document.querySelectorAll('[data-autoval]').forEach((span) => {
+    const k = span.dataset.autoval;
+    span.textContent = fmt(k === 'me' ? c.mine : c.each);
+  });
 }
 
 function closeSheet() {
@@ -757,10 +785,11 @@ function saveDraft() {
   const title = d.title.trim();
   if (!title) return toast('Dê um nome para o lançamento.');
   if (!(c.amount > 0)) return toast('Digite um valor maior que zero.');
-  if (c.warn) return toast('A soma dos valores fixos passa do total.');
+  if (c.warn) return toast('Os valores não fecham com o total. Confira a divisão.');
 
   const participants = c.ids.map((id) => (d.sel[id] === null ? { id } : { id, fixed: parseMoney(d.sel[id]) }));
-  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants };
+  const meFixed = d.meVal === null || d.meVal === undefined ? undefined : parseMoney(d.meVal);
+  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed };
 
   if (d.id) {
     const idx = state.expenses.findIndex((e) => e.id === d.id);
@@ -886,6 +915,27 @@ document.addEventListener('click', (ev) => {
       ui.draft.sel[id] = ui.draft.sel[id] === null ? '' : null;
       return renderSheet();
     }
+    if (t.hasAttribute('data-mekind')) {
+      ui.draft.meVal = ui.draft.meVal === null ? '' : null;
+      return renderSheet();
+    }
+    if (t.hasAttribute('data-equal')) {
+      Object.keys(ui.draft.sel).forEach((id) => (ui.draft.sel[id] = null));
+      ui.draft.meVal = null;
+      return renderSheet();
+    }
+    if (t.hasAttribute('data-onlymine')) {
+      ui.draft.sel = {};
+      ui.draft.meVal = null;
+      return renderSheet();
+    }
+    if (t.dataset.only) {
+      // "Só da Ana": a pessoa paga o gasto inteiro e você não paga nada
+      const total = parseMoney(ui.draft.amount);
+      ui.draft.sel = { [t.dataset.only]: String(total) };
+      ui.draft.meVal = '0';
+      return renderSheet();
+    }
     if (t.hasAttribute('data-paid')) { ui.draft.paid = !ui.draft.paid; return renderSheet(); }
     if (t.hasAttribute('data-save')) return saveDraft();
     if (t.hasAttribute('data-delete')) return deleteDraft();
@@ -921,7 +971,8 @@ document.addEventListener('input', (ev) => {
   if (ui.draft) {
     if (el.dataset.field) ui.draft[el.dataset.field] = el.value;
     if (el.dataset.fixed) ui.draft.sel[el.dataset.fixed] = el.value;
-    if (el.dataset.field || el.dataset.fixed) updatePreview();
+    if (el.dataset.mefixed !== undefined) ui.draft.meVal = el.value;
+    if (el.dataset.field || el.dataset.fixed || el.dataset.mefixed !== undefined) updatePreview();
   }
   if (ui.pdraft && el.dataset.pfield) ui.pdraft[el.dataset.pfield] = el.value;
 });
