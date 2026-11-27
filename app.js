@@ -371,7 +371,7 @@ function renderPeople() {
 
     <button class="btn soft" data-addperson>+ Adicionar pessoa</button>
     <button class="btn ghost" data-reset>Restaurar dados de exemplo</button>
-    <button class="btn danger" data-zero>Zerar lançamentos e pagamentos (começar do zero)</button>
+    <button class="btn danger" data-zero>Apagar tudo (lançamentos, pagamentos e pessoas)</button>
   `;
 }
 
@@ -788,10 +788,11 @@ document.addEventListener('click', (ev) => {
     return render();
   }
   if (t.hasAttribute('data-zero')) {
-    if (!confirm('Apagar todos os lançamentos, pagamentos e escolhas de titular? As pessoas cadastradas são mantidas. Não tem como desfazer.')) return;
+    if (!confirm('Apagar TUDO: lançamentos, pagamentos, escolhas de titular e pessoas cadastradas? Não tem como desfazer.')) return;
     state.expenses = [];
     state.payments = [];
     state.holderOwners = {};
+    state.people = [];
     save();
     return render();
   }
