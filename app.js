@@ -18,7 +18,9 @@ const CATS = [
 const SEED_MONTHS = ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'];
 
 /* ---------- utilidades ---------- */
-const catOf = (id) => CATS.find((c) => c.id === id) || CATS[CATS.length - 1];
+const PALETA_NOVAS = ['#F7C6E0', '#BDE0FE', '#CDEAC0', '#FCD5B5', '#D7C9F7', '#FFF1A8'];
+const todasCategorias = () => [...CATS, ...((state && state.customCats) || [])];
+const catOf = (id) => todasCategorias().find((c) => c.id === id) || CATS[CATS.length - 1];
 const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const fmt = (v) => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -328,7 +330,7 @@ function renderCharts() {
     const v = ui.chartMode === 'total' ? e.amount : mineOf(e);
     byCat[e.category] = r2((byCat[e.category] || 0) + v);
   });
-  const rows = CATS.map((c) => ({ ...c, value: byCat[c.id] || 0 })).filter((c) => c.value > 0).sort((a, b) => b.value - a.value);
+  const rows = todasCategorias().map((c) => ({ ...c, value: byCat[c.id] || 0 })).filter((c) => c.value > 0).sort((a, b) => b.value - a.value);
   const sum = rows.reduce((a, b) => a + b.value, 0);
   const max = rows[0] ? rows[0].value : 1;
 
@@ -654,7 +656,8 @@ function expenseSheetHTML(d) {
       </label>
       <label class="field">Categoria
         <select data-field="category">
-          ${CATS.map((c) => `<option value="${c.id}" ${c.id === d.category ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+          ${todasCategorias().map((c) => `<option value="${c.id}" ${c.id === d.category ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+          <option value="__nova__">+ Nova categoria…</option>
         </select>
       </label>
 
@@ -662,6 +665,7 @@ function expenseSheetHTML(d) {
       <div class="chips">
         ${state.people.map((p) => `
           <button class="chip ${selIds.includes(p.id) ? 'on' : ''}" data-person="${p.id}">${esc(p.name)}</button>`).join('')}
+        <button class="chip" data-newperson>+ Adicionar pessoa</button>
       </div>
 
       ${selIds.length ? `
@@ -852,6 +856,19 @@ document.addEventListener('click', (ev) => {
   if (t.hasAttribute('data-import-go')) return importarFatura();
 
   if (ui.draft) {
+    if (t.hasAttribute('data-newperson')) {
+      const nome = (prompt('Nome da pessoa:') || '').trim();
+      if (!nome) return;
+      // reaproveita o cadastro se o nome já existe (mesma pessoa, sem duplicar)
+      let pessoa = state.people.find((p) => normName(p.name) === normName(nome));
+      if (!pessoa) {
+        pessoa = { id: uid(), name: nome };
+        state.people.push(pessoa);
+        save();
+      }
+      ui.draft.sel[pessoa.id] = null; // entra como "igual" por padrão
+      return renderSheet();
+    }
     if (t.dataset.person) {
       const id = t.dataset.person;
       if (id in ui.draft.sel) delete ui.draft.sel[id];
@@ -913,7 +930,22 @@ document.addEventListener('change', (ev) => {
       renderSheet();
     }
   }
-  if (ui.draft && el.dataset.field === 'category') ui.draft.category = el.value;
+  if (ui.draft && el.dataset.field === 'category') {
+    if (el.value === '__nova__') {
+      const nome = (prompt('Nome da nova categoria:') || '').trim();
+      if (!nome) return renderSheet();
+      let cat = todasCategorias().find((c) => normName(c.label) === normName(nome));
+      if (!cat) {
+        cat = { id: 'c_' + uid(), label: nome, color: PALETA_NOVAS[(state.customCats || []).length % PALETA_NOVAS.length] };
+        state.customCats = [...(state.customCats || []), cat];
+        save();
+        toast(`Categoria "${nome}" criada ✨`);
+      }
+      ui.draft.category = cat.id;
+      return renderSheet();
+    }
+    ui.draft.category = el.value;
+  }
   if (el.id === 'pdfInput') {
     const file = el.files && el.files[0];
     el.value = '';
