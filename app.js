@@ -169,7 +169,8 @@ function participantsLabel(e) {
 }
 
 /* ---------- estado de tela ---------- */
-const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null };
+const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null };
+state.holderOwners = state.holderOwners || {};
 
 /* ---------- render: início ---------- */
 function renderHome() {
@@ -256,6 +257,7 @@ function renderLancamentos() {
     </div>
 
     ${list.length ? `<button class="btn soft" data-markgroup="${ui.lancSub}" data-value="${todasPagas ? '0' : '1'}">${todasPagas ? 'Desmarcar tudo como não pago' : (isConta ? 'Marcar contas do mês como pagas' : 'Marcar fatura do mês como paga')}</button>` : ''}
+    ${!isConta ? '<button class="btn soft" data-import>📄 Importar fatura (PDF)</button>' : ''}
 
     <div class="card-list" style="margin-top:12px">
       ${list.length ? list.map(itemHTML).join('') : `<div class="empty">Ainda ${addLabel} neste mês. Toque em + para adicionar.</div>`}
@@ -423,9 +425,139 @@ function draftPreviewHTML() {
 
 function renderSheet() {
   const root = document.getElementById('sheetRoot');
+  if (ui.idraft) return root.innerHTML = importSheetHTML(ui.idraft);
   if (ui.draft) return root.innerHTML = expenseSheetHTML(ui.draft);
   if (ui.pdraft) return root.innerHTML = paymentSheetHTML(ui.pdraft);
   root.innerHTML = '';
+}
+
+/* ---------- importação de fatura (PDF) ---------- */
+let pdfjsPromise = null;
+function carregaPdfJs() {
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (pdfjsPromise) return pdfjsPromise;
+  const base = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+  pdfjsPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = base + 'pdf.min.js';
+    s.onload = () => {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.js';
+      resolve(window.pdfjsLib);
+    };
+    s.onerror = () => reject(new Error('Não consegui carregar o leitor de PDF. Verifique a conexão.'));
+    document.head.appendChild(s);
+  });
+  return pdfjsPromise;
+}
+
+async function lePdfItens(file) {
+  const lib = await carregaPdfJs();
+  const pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const itens = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p);
+    const width = page.getViewport({ scale: 1 }).width;
+    const tc = await page.getTextContent();
+    tc.items.forEach((it) => {
+      if (it.str && it.str.trim()) itens.push({ page: p, width, x: it.transform[4], y: it.transform[5], text: it.str });
+    });
+  }
+  return itens;
+}
+
+async function onPdfEscolhido(file) {
+  if (!file) return;
+  toast('Lendo a fatura…');
+  try {
+    const itens = await lePdfItens(file);
+    const parsed = parseFaturaItens(itens);
+    if (!parsed.sections.length) {
+      return toast('Não encontrei lançamentos. Se o PDF for uma imagem escaneada, não dá para ler.');
+    }
+    ui.idraft = { parsed, month: ui.month, fileName: file.name };
+    renderSheet();
+  } catch (err) {
+    toast(err.message || 'Erro ao ler o PDF.');
+  }
+}
+
+function importSheetHTML(d) {
+  const plano = planejaImportacao(d.parsed, state.expenses, d.month, state.holderOwners);
+  const novos = plano.filter((p) => p.status === 'novo');
+  const ja = plano.filter((p) => p.status === 'ja').length;
+  const creditos = novos.filter((p) => p.it.credit).length;
+  const totalNovo = r2(novos.reduce((a, p) => a + (p.it.credit ? -p.it.amount : p.it.amount), 0));
+
+  // um bloco por titular (pode ter vários cartões virtuais)
+  const titulares = {};
+  d.parsed.sections.forEach((s) => {
+    const t = titulares[s.holderKey] || (titulares[s.holderKey] = { holder: s.holder, holderKey: s.holderKey, cards: new Set(), count: 0, total: 0 });
+    t.cards.add(s.card);
+    t.count += s.items.filter((i) => !i.credit).length;
+    t.total += s.items.filter((i) => !i.credit).reduce((a, i) => a + i.amount, 0);
+  });
+  const conf = conferir(d.parsed).filter((c) => c.subtotal !== undefined);
+  const confOk = conf.filter((c) => c.ok).length;
+
+  return `
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="grip"></div>
+      <h3>Importar fatura</h3>
+      <p class="sub" style="margin-top:-6px">${esc(d.fileName)} · entra em ${monthLabel(d.month).toLowerCase()}</p>
+
+      <div class="label">De quem é cada titular?</div>
+      ${Object.values(titulares).map((t) => `
+        <div class="fixed-row">
+          <span><b>${esc(t.holder)}</b><br><small style="color:var(--muted)">cartões final ${[...t.cards].join(', ')} · ${t.count} lançamentos · ${fmt(t.total)}</small></span>
+          <select data-owner="${esc(t.holderKey)}" class="owner-select">
+            <option value="eu" ${(state.holderOwners[t.holderKey] || 'eu') === 'eu' ? 'selected' : ''}>Eu</option>
+            ${state.people.map((p) => `<option value="${p.id}" ${state.holderOwners[t.holderKey] === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select>
+        </div>`).join('')}
+
+      <div class="preview" style="margin-top:14px">
+        <b>${novos.length}</b> novos (${fmt(totalNovo)}) · <b>${ja}</b> já importados · <b>${creditos}</b> estornos/descontos (entram negativos)<br>
+        Conferência: ${confOk} de ${conf.length} cartões batem com o subtotal da fatura
+        ${conf.length && confOk < conf.length ? '<br><span style="color:#B25A00">Algum cartão não bateu: confira antes de importar.</span>' : ''}
+      </div>
+
+      ${d.parsed.naoLidas.length ? `<details class="label"><summary>${d.parsed.naoLidas.length} linhas que não consegui ler</summary><small>${d.parsed.naoLidas.map(esc).join('<br>')}</small></details>` : ''}
+
+      <button class="btn primary" data-import-go ${novos.length ? '' : 'disabled'}>Importar ${novos.length} lançamentos</button>
+      <button class="btn ghost" data-close>Cancelar</button>
+    </div>`;
+}
+
+function importarFatura() {
+  const d = ui.idraft;
+  const plano = planejaImportacao(d.parsed, state.expenses, d.month, state.holderOwners);
+  let n = 0;
+  plano.filter((p) => p.status === 'novo').forEach((p) => {
+    // estornos e descontos entram como valor negativo: reduzem o gasto
+    const amount = r2(p.it.credit ? -Math.abs(p.it.amount) : p.it.amount);
+    state.expenses.push({
+      id: uid(),
+      source: 'fatura',
+      month: d.month,
+      title: p.it.merchant || 'Compra',
+      category: guessCategoria(p.it.merchant),
+      amount,
+      paid: false,
+      participants: p.owner === 'eu' ? [] : [{ id: p.owner, fixed: amount }],
+      importKey: p.key,
+      inst: p.it.inst,
+      holder: p.s.holderKey,
+      card: p.s.card,
+      purchaseDate: p.it.date,
+    });
+    n++;
+  });
+  save();
+  ui.idraft = null;
+  renderSheet();
+  render();
+  toast(`${n} lançamentos importados ✨`);
 }
 
 function expenseSheetHTML(d) {
@@ -520,6 +652,7 @@ function updatePreview() {
 function closeSheet() {
   ui.draft = null;
   ui.pdraft = null;
+  ui.idraft = null;
   renderSheet();
 }
 
@@ -626,6 +759,8 @@ document.addEventListener('click', (ev) => {
   }
   if (t.hasAttribute('data-close')) return closeSheet();
   if (t.hasAttribute('data-psave')) return savePayment();
+  if (t.hasAttribute('data-import')) return document.getElementById('pdfInput').click();
+  if (t.hasAttribute('data-import-go')) return importarFatura();
 
   if (ui.draft) {
     if (t.dataset.person) {
@@ -674,10 +809,20 @@ document.addEventListener('change', (ev) => {
   const el = ev.target;
   if (ui.pdraft && el.dataset.pfield) ui.pdraft[el.dataset.pfield] = el.value;
   if (ui.draft && el.dataset.field === 'category') ui.draft.category = el.value;
+  if (el.id === 'pdfInput') {
+    const file = el.files && el.files[0];
+    el.value = '';
+    onPdfEscolhido(file);
+  }
+  if (el.dataset.owner) {
+    // guarda a escolha para as próximas importações
+    state.holderOwners[el.dataset.owner] = el.value;
+    save();
+  }
 });
 
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && (ui.draft || ui.pdraft)) closeSheet();
+  if (ev.key === 'Escape' && (ui.draft || ui.pdraft || ui.idraft)) closeSheet();
 });
 
 render();
