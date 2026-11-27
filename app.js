@@ -548,7 +548,14 @@ function importSheetHTML(d) {
 
       <div class="preview" style="margin-top:14px">
         <b>${novos.length}</b> novos (${fmt(totalNovo)}) · <b>${ja}</b> já importados · <b>${creditos}</b> estornos/descontos (entram negativos)<br>
-        Conferência: ${confOk} de ${conf.length} cartões batem com o subtotal da fatura
+        Conferência: ${confOk} de ${conf.length} cartões batem com o subtotal da fatura<br>
+        ${(() => {
+          const soma = r2(d.parsed.sections.reduce((a, sec) => a + sec.items.reduce((b, it) => b + (it.credit ? -it.amount : it.amount), 0), 0));
+          const info = d.parsed.totalInformado;
+          if (info === null || info === undefined) return `Soma das compras lidas: <b>${fmt(soma)}</b>`;
+          const bate = Math.abs(soma - info) < 0.01;
+          return `Soma das compras lidas: <b>${fmt(soma)}</b> · total da fatura: <b>${fmt(info)}</b> ${bate ? '✓' : '<span style="color:#B25A00">não bate</span>'}`;
+        })()}
         ${conf.length && confOk < conf.length ? '<br><span style="color:#B25A00">Algum cartão não bateu: confira antes de importar.</span>' : ''}
       </div>
 

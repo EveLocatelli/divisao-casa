@@ -76,6 +76,7 @@ function parseFaturaText(text) {
     .filter(Boolean);
 
   const sections = [];
+  let totalInformado = null;   // "Total dos lançamentos atuais", usado para conferir a soma
   const naoLidas = [];
   let cur = null;          // seção atual
   let anterior = null;     // seção que acabou de fechar (o subtotal dela costuma vir logo após o cabeçalho)
@@ -103,9 +104,16 @@ function parseFaturaText(text) {
   };
 
   for (let line of lines) {
+    // o fim dos lançamentos atuais: depois disso vem só a tabela de parcelas futuras e textos da fatura
+    if (/total dos lan[çc]amentos atuais/i.test(line)) {
+      const v = line.match(VALOR_FIM);
+      if (v) totalInformado = brToNumber(v[1]).value;
+      fechaPendente();
+      break;
+    }
     // bloco de parcelas futuras: já é lido pela tabela da própria fatura, não entra na importação
-    if (/pr[oó]ximas faturas/i.test(line) && !/^total/i.test(line)) { futuro = true; fechaPendente(); continue; }
-    if (/^total para pr[oó]ximas/i.test(line)) { futuro = false; continue; }
+    if ((/pr[oó]ximas faturas/i.test(line) || /compras parceladas/i.test(line)) && !/^total/i.test(line)) { futuro = true; fechaPendente(); continue; }
+    if (/total para pr[oó]ximas/i.test(line)) { futuro = false; continue; }
     if (futuro) { if (/^\d{2}\/\d{2}\s/.test(line)) futurasIgnoradas++; continue; }
 
     if (/^DATA\s+ESTABELECIMENTO/i.test(line)) continue;
@@ -184,7 +192,7 @@ function parseFaturaText(text) {
   }
   fechaPendente();
 
-  return { sections, naoLidas, futurasIgnoradas };
+  return { sections, naoLidas, futurasIgnoradas, totalInformado };
 }
 
 /* Resumo para conferência: soma das linhas x subtotal informado pelo PDF, por seção */
