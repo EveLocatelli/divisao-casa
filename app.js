@@ -509,14 +509,15 @@ function computeDraft(d) {
     amount, ids, autoIds, fixedVals, meAuto, meFixo, mine, rest, sobra,
     eachVal: part.out, grupo: part.grupo, centavoDono: part.dono, extraC: part.extraC,
     divisores: part.grupo.length, somaFixos,
-    warn: rest < -0.009 || (semGrupo && Math.abs(sobra) > 0.009),
+    warn: amount < 0 ? false : (rest < -0.009 || (semGrupo && Math.abs(sobra) > 0.009)),
   };
 }
 
 function draftPreviewHTML() {
   const d = ui.draft;
   const c = computeDraft(d);
-  if (!(c.amount > 0)) return { html: 'Digite o valor para ver a divisão.', warn: false };
+  if (c.amount === 0) return { html: 'Digite o valor para ver a divisão.', warn: false };
+  if (c.amount < 0) return { html: 'Estorno ou desconto: entra como valor negativo e não é dividido.', warn: false };
   if (c.rest < -0.009) return { html: `Os valores fixos passam do total em <b>${fmt(-c.rest)}</b>.`, warn: true };
   if (c.divisores === 0 && Math.abs(c.sobra) > 0.009) return { html: `Faltam <b>${fmt(c.sobra)}</b> para fechar o total.`, warn: true };
   let html = `✓ Fecha com o total de <b>${fmt(c.amount)}</b>`;
@@ -822,11 +823,13 @@ function saveDraft() {
   const c = computeDraft(d);
   const title = d.title.trim();
   if (!title) return toast('Dê um nome para o lançamento.');
-  if (!(c.amount > 0)) return toast('Digite um valor maior que zero.');
+  if (c.amount === 0) return toast('Digite um valor diferente de zero.');
   if (c.warn) return toast('Os valores não fecham com o total. Confira a divisão.');
 
-  const participants = c.ids.map((id) => (d.sel[id] === null ? { id } : { id, fixed: parseMoney(d.sel[id]) }));
-  const meFixed = d.meVal === null || d.meVal === undefined ? undefined : parseMoney(d.meVal);
+  // estorno/desconto (valor negativo) não é dividido: fica como gasto só seu
+  const estorno = c.amount < 0;
+  const participants = estorno ? [] : c.ids.map((id) => (d.sel[id] === null ? { id } : { id, fixed: parseMoney(d.sel[id]) }));
+  const meFixed = estorno || d.meVal === null || d.meVal === undefined ? undefined : parseMoney(d.meVal);
   const local = (d.local || '').trim() || undefined;
   const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local, revisado: !!d.revisado };
   if (local && d.origem) {
