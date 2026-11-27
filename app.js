@@ -169,7 +169,7 @@ function participantsLabel(e) {
 }
 
 /* ---------- estado de tela ---------- */
-const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null };
+const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null, idraft: null, fatFiltro: 'eu' };
 state.holderOwners = state.holderOwners || {};
 
 /* ---------- render: início ---------- */
@@ -220,6 +220,14 @@ function saldoItem(p, valor, legenda) {
     </div>`;
 }
 
+// dono do lançamento: o titular do cartão (se veio de fatura importada) ou você
+function donoDoLancamento(e) {
+  return e.holder ? (state.holderOwners[e.holder] || 'eu') : 'eu';
+}
+function donoOk(e, filtro) {
+  return filtro === 'todos' || donoDoLancamento(e) === filtro;
+}
+
 /* ---------- render: lançamentos ---------- */
 function itemHTML(e) {
   const cat = catOf(e.category);
@@ -240,7 +248,8 @@ function itemHTML(e) {
 
 function renderLancamentos() {
   const isConta = ui.lancSub === 'conta';
-  const list = expensesOf(ui.month).filter((e) => e.source === ui.lancSub);
+  const base = expensesOf(ui.month).filter((e) => e.source === ui.lancSub);
+  const list = isConta ? base : base.filter((e) => donoOk(e, ui.fatFiltro));
   const s = summarize(list);
   const todasPagas = list.length > 0 && list.every((e) => e.paid);
   const nomeGrupo = isConta ? 'Contas da casa' : 'Fatura do cartão';
@@ -256,6 +265,8 @@ function renderLancamentos() {
       <button data-sub="fatura" class="${!isConta ? 'on' : ''}">Fatura</button>
     </div>
 
+    ${!isConta ? filtroFaturaHTML(base) : ''}
+
     ${list.length ? `<button class="btn soft" data-markgroup="${ui.lancSub}" data-value="${todasPagas ? '0' : '1'}">${todasPagas ? 'Desmarcar tudo como não pago' : (isConta ? 'Marcar contas do mês como pagas' : 'Marcar fatura do mês como paga')}</button>` : ''}
     ${!isConta ? '<button class="btn soft" data-import>📄 Importar fatura (PDF)</button>' : ''}
 
@@ -265,6 +276,18 @@ function renderLancamentos() {
 
     <button class="fab" data-new="${ui.lancSub}">${novo}</button>
   `;
+}
+
+function filtroFaturaHTML(base) {
+  const donos = [...new Set(base.map(donoDoLancamento))].filter((d) => d !== 'eu');
+  const opcoes = [
+    { id: 'eu', label: 'Meus' },
+    ...donos.map((id) => ({ id, label: personName(id) })),
+    { id: 'todos', label: 'Todos' },
+  ];
+  return `<div class="chips" style="margin-bottom:12px">
+    ${opcoes.map((o) => `<button class="chip ${ui.fatFiltro === o.id ? 'on' : ''}" data-ffiltro="${esc(o.id)}">${esc(o.label)}</button>`).join('')}
+  </div>`;
 }
 
 /* ---------- render: gráficos ---------- */
@@ -755,6 +778,7 @@ document.addEventListener('click', (ev) => {
   if (t.dataset.sub) { ui.lancSub = t.dataset.sub; return render(); }
   if (t.dataset.chart) { ui.chartMode = t.dataset.chart; return render(); }
   if (t.dataset.markgroup) return markGroup(t.dataset.markgroup, t.dataset.value === '1');
+  if (t.dataset.ffiltro) { ui.fatFiltro = t.dataset.ffiltro; return render(); }
   if (t.dataset.open) return openEditor(t.dataset.open);
   if (t.dataset.new) return openEditor(null, t.dataset.new);
   if (t.dataset.pay) return openPayment(t.dataset.pay);
