@@ -250,7 +250,7 @@ function renderHome() {
           ${cartoes.map(({ p, v }) => `
             <div class="item">
               <div class="dot" style="background:var(--lav)">${esc(initials(p.name))}</div>
-              <div class="info"><b>${esc(p.name)}</b><span>paga a fatura do próprio cartão (separado da divisão)</span></div>
+              <div class="info"><b>${esc(p.name)}</b><span>fatura do cartão</span></div>
               <div class="amt"><b>${fmt(v)}</b></div>
             </div>`).join('')}
         </div>`;
@@ -291,11 +291,11 @@ function itemHTML(e) {
   const cat = catOf(e.category);
   const mine = mineOf(e);
   return `
-    <button class="item" data-open="${e.id}">
+    <button class="item ${e.revisado ? 'revisado' : ''}" data-open="${e.id}">
       <div class="dot" style="background:${cat.color};color:#2B2B3A">${esc(e.title.charAt(0).toUpperCase())}</div>
       <div class="info">
         <b>${esc(tituloComParcela(e))}</b>
-        <span>${esc(cat.label)} · ${esc(participantsLabel(e))} ${e.paid ? '<em class="pill">pago</em>' : ''}</span>
+        <span>${esc(cat.label)} · ${esc(participantsLabel(e))} ${e.paid ? '<em class="pill">pago</em>' : ''} ${e.revisado ? '<em class="pill">✓ revisado</em>' : ''}</span>
       </div>
       <div class="amt">
         <b>${fmt(e.amount)}</b>
@@ -311,12 +311,13 @@ function renderLancamentos() {
   const s = summarize(list);
   const todasPagas = list.length > 0 && list.every((e) => e.paid);
   const nomeGrupo = isConta ? 'Contas da casa' : 'Fatura do cartão';
+  const revisados = list.filter((e) => e.revisado).length;
   const addLabel = isConta ? 'nenhuma conta' : 'nenhum gasto';
   const novo = isConta ? '+ Nova conta' : '+ Novo gasto';
 
   return `
     <h1>Lançamentos</h1>
-    <p class="sub">${nomeGrupo} · total ${fmt(s.total)} · pago ${fmt(s.pago)}</p>
+    <p class="sub">${nomeGrupo} · total ${fmt(s.total)} · pago ${fmt(s.pago)}${list.length ? ` · ${revisados} de ${list.length} revisados` : ''}</p>
 
     <div class="seg">
       <button data-sub="conta" class="${isConta ? 'on' : ''}">Contas da casa</button>
@@ -477,10 +478,10 @@ function openEditor(id, source) {
     const sel = {};
     e.participants.forEach((p) => (sel[p.id] = p.fixed === undefined || p.fixed === null ? null : String(p.fixed)));
     const meVal = e.meFixed !== undefined && e.meFixed !== null ? String(e.meFixed) : null;
-    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null, centavoPara: e.centavoPara || 'me', local: e.local || '', origem: e.origem || null };
+    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null, centavoPara: e.centavoPara || 'me', local: e.local || '', origem: e.origem || null, revisado: !!e.revisado };
   } else {
     const src = source || ui.lancSub;
-    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null, local: '', origem: null };
+    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null, local: '', origem: null, revisado: false };
   }
   ui.pdraft = null;
   renderSheet();
@@ -747,7 +748,10 @@ function expenseSheetHTML(d) {
       <div class="preview ${pv.warn ? 'warn' : ''}" id="preview">${pv.html}</div>
 
       <div class="label">Situação</div>
-      <button class="chip ${d.paid ? 'on' : ''}" data-paid>${d.paid ? '✓ Pago' : 'Marcar como pago'}</button>
+      <div class="chips">
+        <button class="chip ${d.paid ? 'on' : ''}" data-paid>${d.paid ? '✓ Pago' : 'Marcar como pago'}</button>
+        <button class="chip ${d.revisado ? 'on' : ''}" data-revisado>${d.revisado ? '✓ Revisado' : 'Marcar como revisado'}</button>
+      </div>
 
       <button class="btn primary" data-save>Salvar</button>
       ${d.id ? '<button class="btn danger" data-delete>Excluir</button>' : ''}
@@ -824,7 +828,7 @@ function saveDraft() {
   const participants = c.ids.map((id) => (d.sel[id] === null ? { id } : { id, fixed: parseMoney(d.sel[id]) }));
   const meFixed = d.meVal === null || d.meVal === undefined ? undefined : parseMoney(d.meVal);
   const local = (d.local || '').trim() || undefined;
-  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local };
+  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local, revisado: !!d.revisado };
   if (local && d.origem) {
     // lembra o nome desse estabelecimento e aplica aos outros gastos com o mesmo nome na fatura
     const k = normName(d.origem);
@@ -986,6 +990,7 @@ document.addEventListener('click', (ev) => {
       return renderSheet();
     }
     if (t.hasAttribute('data-paid')) { ui.draft.paid = !ui.draft.paid; return renderSheet(); }
+    if (t.hasAttribute('data-revisado')) { ui.draft.revisado = !ui.draft.revisado; return renderSheet(); }
     if (t.hasAttribute('data-save')) return saveDraft();
     if (t.hasAttribute('data-delete')) return deleteDraft();
   }

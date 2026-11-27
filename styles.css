@@ -227,3 +227,7 @@ h2 a, .link { color: var(--pink-deep); font-size: 13px; font-weight: 600; backgr
   background-position: right 16px center;
   background-size: 12px 8px;
 }
+
+/* Lançamento já revisado: borda verde à esquerda e leve atenuação */
+.item.revisado { box-shadow: inset 4px 0 0 var(--mint-deep); }
+.item.revisado .dot { opacity: .85; }
