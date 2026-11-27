@@ -742,13 +742,19 @@ function expenseSheetHTML(d) {
   const primeiroNome = (id) => personName(id).split(' ')[0];
 
   // linha de uma pessoa (ou de você) com valor fixo ou calculado
+  // só sobra um campo para preencher (ex.: divisão entre duas pessoas): oferece o valor que falta
+  const sobraSo = c.grupo.length === 1 && (c.fixedVals.length > 0 || !c.meAuto);
+  const sugestao = (key) => sobraSo && c.grupo[0] === key;
+  const btnPreencher = (key) => key === 'me'
+    ? `<button class="mini on" data-fillme>preencher ${fmt(c.mine)}</button>`
+    : `<button class="mini on" data-fill="${key}">preencher ${fmt(c.eachVal[key])}</button>`;
   const linha = (nome, fixo, valorFixo, dataAttr, valorCalc, autoKey) => `
     <div class="pay-row">
       <span class="pay-name">${esc(nome)}</span>
       <span class="pay-val">
         ${fixo
           ? `<input ${dataAttr} inputmode="decimal" value="${esc(valorFixo)}" placeholder="0,00" />`
-          : `<span class="auto" data-autoval="${autoKey}">${fmt(valorCalc)}</span>`}
+          : `${sugestao(autoKey) ? btnPreencher(autoKey) : ''}<span class="auto" data-autoval="${autoKey}">${fmt(valorCalc)}</span>`}
         <button class="mini ${fixo ? 'on' : ''}" ${dataAttr.replace('data-fixed', 'data-kind').replace('data-mefixed', 'data-mekind')}>${fixo ? 'fixo' : 'igual'}</button>
       </span>
     </div>`;
@@ -1031,6 +1037,16 @@ document.addEventListener('click', (ev) => {
     }
     if (t.hasAttribute('data-mekind')) {
       ui.draft.meVal = ui.draft.meVal === null ? '' : null;
+      return renderSheet();
+    }
+    if (t.hasAttribute('data-fillme')) {
+      const c = computeDraft(ui.draft);
+      ui.draft.meVal = String(c.mine);
+      return renderSheet();
+    }
+    if (t.dataset.fill) {
+      const c = computeDraft(ui.draft);
+      ui.draft.sel[t.dataset.fill] = String(c.eachVal[t.dataset.fill]);
       return renderSheet();
     }
     if (t.hasAttribute('data-centavo')) {
