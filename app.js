@@ -253,9 +253,18 @@ function renderHome() {
 
     ${(() => {
       const cartoes = state.people.map((p) => ({ p, v: cartaoPendente(p.id, ui.month) })).filter((x) => x.v > 0.009);
-      if (!cartoes.length) return '';
+      // minha fatura: o total do cartão menos os gastos que são de outra pessoa (ex.: da adicional)
+      const minhaFatura = r2(list.filter((e) => e.source === 'fatura' && !e.reembolsoDe).reduce((a, e) => a + e.amount, 0));
+      const temFatura = list.some((e) => e.source === 'fatura');
+      if (!cartoes.length && !temFatura) return '';
       return `<h2>Faturas de cartão deste mês</h2>
         <div class="card-list">
+          ${temFatura ? `
+            <div class="item">
+              <div class="dot" style="background:var(--pink)">EU</div>
+              <div class="info"><b>Minha fatura</b><span>sem os gastos da adicional</span></div>
+              <div class="amt"><b>${fmt(minhaFatura)}</b></div>
+            </div>` : ''}
           ${cartoes.map(({ p, v }) => `
             <div class="item">
               <div class="dot" style="background:var(--lav)">${esc(initials(p.name))}</div>
