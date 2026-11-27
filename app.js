@@ -283,7 +283,8 @@ function donoOk(e, filtro) {
 /* ---------- render: lançamentos ---------- */
 // nome do lançamento; se for parcela, mostra "· 7/12"
 function tituloComParcela(e) {
-  return e.inst ? `${e.title} · ${e.inst.n}/${e.inst.total}` : e.title;
+  const base = e.local || e.title;
+  return e.inst ? `${base} · ${e.inst.n}/${e.inst.total}` : base;
 }
 
 function itemHTML(e) {
@@ -476,10 +477,10 @@ function openEditor(id, source) {
     const sel = {};
     e.participants.forEach((p) => (sel[p.id] = p.fixed === undefined || p.fixed === null ? null : String(p.fixed)));
     const meVal = e.meFixed !== undefined && e.meFixed !== null ? String(e.meFixed) : null;
-    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null, centavoPara: e.centavoPara || 'me' };
+    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel, meVal, inst: e.inst || null, centavoPara: e.centavoPara || 'me', local: e.local || '', origem: e.origem || null };
   } else {
     const src = source || ui.lancSub;
-    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null };
+    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {}, meVal: null, local: '', origem: null };
   }
   ui.pdraft = null;
   renderSheet();
@@ -656,6 +657,8 @@ function importarFatura() {
       source: 'fatura',
       month: d.month,
       title: p.it.merchant || 'Compra',
+      origem: p.it.merchant || 'Compra',
+      local: (state.merchantNames || {})[normName(p.it.merchant || '')] || undefined,
       category: guessCategoria(p.it.merchant),
       amount,
       paid: false,
@@ -707,6 +710,10 @@ function expenseSheetHTML(d) {
       <label class="field">Descrição
         <input data-field="title" value="${esc(d.title)}" placeholder="${isConta ? 'Ex.: Conta de água' : 'Ex.: Jantar com as meninas'}" />
       </label>
+      <label class="field">Onde foi <span style="color:var(--muted)">(o nome que você reconhece)</span>
+        <input data-field="local" value="${esc(d.local || '')}" placeholder="Ex.: Cabeleireiro da Ellen" />
+      </label>
+      ${d.origem ? `<p class="sub" style="margin:-6px 0 10px">Na fatura aparece como: <b>${esc(d.origem)}</b></p>` : ''}
       <label class="field">Valor (R$)
         <input data-field="amount" inputmode="decimal" value="${esc(d.amount)}" placeholder="0,00" />
       </label>
@@ -816,7 +823,15 @@ function saveDraft() {
 
   const participants = c.ids.map((id) => (d.sel[id] === null ? { id } : { id, fixed: parseMoney(d.sel[id]) }));
   const meFixed = d.meVal === null || d.meVal === undefined ? undefined : parseMoney(d.meVal);
-  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined };
+  const local = (d.local || '').trim() || undefined;
+  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants, meFixed, centavoPara: d.centavoPara || undefined, local };
+  if (local && d.origem) {
+    // lembra o nome desse estabelecimento e aplica aos outros gastos com o mesmo nome na fatura
+    const k = normName(d.origem);
+    state.merchantNames = state.merchantNames || {};
+    state.merchantNames[k] = local;
+    state.expenses.forEach((e) => { if (e.origem && normName(e.origem) === k && !e.local) e.local = local; });
+  }
 
   if (d.id) {
     const idx = state.expenses.findIndex((e) => e.id === d.id);
