@@ -116,10 +116,11 @@ function parseFaturaText(text) {
       fechaPendente();
       const ultimo = finais[finais.length - 1];
       const anteriorFim = finais.length > 1 ? finais[finais.length - 2].index + finais[finais.length - 2][0].length : 0;
-      let nome = line.slice(anteriorFim, ultimo.index)
-        .replace(/^.*?(saques|cart[ãa]o|internacionais)\)?\s*/i, '')
-        .replace(/^[\s:(-]+/, '')
-        .trim();
+      // o nome do titular é a sequência de palavras em MAIÚSCULAS no fim do trecho.
+      // Rótulos como "Lançamentos no cartão" (que o pdf.js pode trazer com espaços: "cart ã o") não entram.
+      const trecho = line.slice(anteriorFim, ultimo.index);
+      const nomeMatch = trecho.match(/([A-ZÀ-Ú]{2,}(?:\s+[A-ZÀ-Ú]{1,})*)\s*$/);
+      let nome = nomeMatch ? nomeMatch[1].trim() : '';
       // cabeçalho só com subtotal, ex.: "Lançamentos no cartão (final 9143) 199,70"
       const subMatch = line.match(VALOR_FIM);
       if (!nome || !/[A-Za-zÀ-ú]/.test(nome)) {

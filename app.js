@@ -513,7 +513,7 @@ function importSheetHTML(d) {
       <p class="sub" style="margin-top:-6px">${esc(d.fileName)} · entra em ${monthLabel(d.month).toLowerCase()}</p>
 
       <div class="label">De quem é cada titular?</div>
-      ${Object.values(titulares).map((t) => `
+      ${Object.values(titulares).filter((t) => t.count > 0).map((t) => `
         <div class="fixed-row">
           <span><b>${esc(t.holder)}</b><br><small style="color:var(--muted)">cartões final ${[...t.cards].join(', ')} · ${t.count} lançamentos · ${fmt(t.total)}</small></span>
           <select data-owner="${esc(t.holderKey)}" class="owner-select">
