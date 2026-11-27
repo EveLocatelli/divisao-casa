@@ -1,4 +1,4 @@
-/* Protótipo: divisão de contas da casa + fatura do cartão.
+/* Protótipo: divisão de contas da casa, fatura do cartão e saldo por pessoa.
  * Tudo roda no navegador (localStorage). Sem backend, sem dependências.
  */
 
@@ -22,8 +22,9 @@ const catOf = (id) => CATS.find((c) => c.id === id) || CATS[CATS.length - 1];
 const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const fmt = (v) => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const uid = () => Math.random().toString(36).slice(2, 9);
+const todayISO = () => new Date().toISOString().slice(0, 10);
 const initials = (name) => name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function parseMoney(s) {
   let t = String(s ?? '').trim();
@@ -43,13 +44,20 @@ function monthLabel(m) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-/* ---------- dados ---------- *
- * Modelo:
- *  expense = { id, source: 'conta' | 'fatura', month: 'AAAA-MM', title, category, amount,
- *              mode: 'igual' | 'fixo', participants: [{ id, fixed? }] }
+function monthShort(m) {
+  const [y, mo] = m.split('-').map(Number);
+  return new Date(y, mo - 1, 1).toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '');
+}
+
+/* ---------- modelo ----------
+ * expense = { id, source: 'conta' | 'fatura', month, title, category, amount, paid,
+ *             participants: [{ id, fixed? }] }
  *  - sem participantes  => tudo é seu
- *  - mode 'igual'       => o valor é dividido entre você e os participantes
- *  - mode 'fixo'        => cada participante paga o valor fixo dele; o resto é seu
+ *  - participante com `fixed` => paga esse valor fixo
+ *  - participante sem `fixed` => divide por igual (entre os sem fixo e você)
+ *  - o que sobra depois dos fixos é dividido por igual entre os "por igual" e você
+ *
+ * payment = { id, personId, amount, date, note }  => a pessoa pagou você
  */
 function seedState() {
   const people = [
@@ -61,48 +69,65 @@ function seedState() {
     { id: 'duda', name: 'Duda' },
   ];
   const expenses = [];
-  const add = (o) => expenses.push({ id: uid(), ...o });
+  const add = (o) => expenses.push({ id: uid(), paid: false, ...o });
 
   SEED_MONTHS.forEach((m, i) => {
-    add({ source: 'conta', month: m, title: 'Água', category: 'casa', amount: 110 + i * 4, mode: 'igual', participants: [{ id: 'casa' }] });
-    add({ source: 'conta', month: m, title: 'Luz', category: 'casa', amount: 250 + i * 12, mode: 'igual', participants: [{ id: 'casa' }] });
-    add({ source: 'conta', month: m, title: 'Condomínio', category: 'casa', amount: 600, mode: 'fixo', participants: [{ id: 'casa', fixed: 100 }] });
-    add({ source: 'conta', month: m, title: 'Internet', category: 'casa', amount: 110, mode: 'igual', participants: [{ id: 'casa' }] });
+    const past = m !== '2026-11';
+    add({ source: 'conta', month: m, paid: past, title: 'Água', category: 'casa', amount: 110 + i * 4, participants: [{ id: 'casa' }] });
+    add({ source: 'conta', month: m, paid: past, title: 'Luz', category: 'casa', amount: 250 + i * 12, participants: [{ id: 'casa' }] });
+    add({ source: 'conta', month: m, paid: past, title: 'Condomínio', category: 'casa', amount: 600, participants: [{ id: 'casa', fixed: 100 }] });
+    add({ source: 'conta', month: m, paid: past, title: 'Internet', category: 'casa', amount: 110, participants: [{ id: 'casa' }] });
 
-    add({ source: 'fatura', month: m, title: 'Netflix', category: 'entret', amount: 55.9, mode: 'igual', participants: [] });
-    add({ source: 'fatura', month: m, title: 'Spotify', category: 'apps', amount: 21.9, mode: 'igual', participants: [] });
-    add({ source: 'fatura', month: m, title: 'Mercado', category: 'mercado', amount: 360 + i * 15, mode: 'igual', participants: [{ id: 'casa' }] });
-    add({ source: 'fatura', month: m, title: 'Farmácia', category: 'saude', amount: 89.5, mode: 'fixo', participants: [{ id: 'adic', fixed: 89.5 }] });
-    add({ source: 'fatura', month: m, title: 'Jantar com as meninas', category: 'restaurante', amount: 480, mode: 'igual', participants: ['ana', 'bia', 'carla', 'duda'].map((id) => ({ id })) });
-    add({ source: 'fatura', month: m, title: 'Uber', category: 'transporte', amount: 38 + i * 2, mode: 'igual', participants: [] });
-    add({ source: 'fatura', month: m, title: 'iFood', category: 'restaurante', amount: 75, mode: 'fixo', participants: [{ id: 'adic', fixed: 75 }] });
-    add({ source: 'fatura', month: m, title: 'Academia', category: 'saude', amount: 120, mode: 'igual', participants: [] });
+    add({ source: 'fatura', month: m, paid: past, title: 'Netflix', category: 'entret', amount: 55.9, participants: [] });
+    add({ source: 'fatura', month: m, paid: past, title: 'Spotify', category: 'apps', amount: 21.9, participants: [] });
+    add({ source: 'fatura', month: m, paid: past, title: 'Mercado', category: 'mercado', amount: 360 + i * 15, participants: [{ id: 'casa' }] });
+    add({ source: 'fatura', month: m, paid: past, title: 'Farmácia', category: 'saude', amount: 89.5, participants: [{ id: 'adic', fixed: 89.5 }] });
+    add({ source: 'fatura', month: m, paid: past, title: 'Jantar com as meninas', category: 'restaurante', amount: 480, participants: ['ana', 'bia', 'carla', 'duda'].map((id) => ({ id })) });
+    add({ source: 'fatura', month: m, paid: past, title: 'Uber', category: 'transporte', amount: 38 + i * 2, participants: [] });
+    add({ source: 'fatura', month: m, paid: past, title: 'iFood', category: 'restaurante', amount: 75, participants: [{ id: 'adic', fixed: 75 }] });
+    add({ source: 'fatura', month: m, paid: past, title: 'Academia', category: 'saude', amount: 120, participants: [] });
   });
 
-  return { people, expenses };
+  // exemplo de divisão mista: a adicional paga um valor fixo e o resto é dividido com a Ana
+  add({ source: 'fatura', month: '2026-11', paid: false, title: 'Presente da Bia', category: 'outros', amount: 300, participants: [{ id: 'adic', fixed: 50 }, { id: 'ana' }] });
+
+  const payments = [
+    { id: uid(), personId: 'ana', amount: 96, date: '2026-07-10', note: 'Jantar de junho' },
+    { id: uid(), personId: 'casa', amount: 500, date: '2026-10-05', note: 'Acerto de setembro' },
+  ];
+
+  return { people, expenses, payments };
 }
 
 function loadState() {
+  let s = null;
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) s = JSON.parse(raw);
   } catch (_) { /* ignora */ }
-  return seedState();
+  if (!s) return seedState();
+  // migração: dados antigos do protótipo podem não ter estes campos
+  s.payments = s.payments || [];
+  s.expenses.forEach((e) => { if (e.paid === undefined) e.paid = false; });
+  return s;
 }
 
 let state = loadState();
 const save = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
 
 /* ---------- cálculos ---------- */
+// quanto cada pessoa deve neste lançamento
 function shareMap(e) {
   const map = {};
   const ps = e.participants || [];
   if (!ps.length) return map;
-  if (e.mode === 'fixo') {
-    ps.forEach((p) => (map[p.id] = r2(p.fixed)));
-  } else {
-    const each = e.amount / (ps.length + 1);
-    ps.forEach((p) => (map[p.id] = r2(each)));
+  const fixedPs = ps.filter((p) => p.fixed !== undefined && p.fixed !== null);
+  const eqPs = ps.filter((p) => p.fixed === undefined || p.fixed === null);
+  fixedPs.forEach((p) => (map[p.id] = r2(p.fixed)));
+  const rest = r2(e.amount - fixedPs.reduce((a, p) => a + r2(p.fixed), 0));
+  if (eqPs.length) {
+    const each = r2(Math.max(rest, 0) / (eqPs.length + 1));
+    eqPs.forEach((p) => (map[p.id] = each));
   }
   return map;
 }
@@ -111,41 +136,50 @@ const mineOf = (e) => r2(e.amount - Object.values(shareMap(e)).reduce((a, b) => 
 const personName = (id) => (state.people.find((p) => p.id === id) || { name: 'Pessoa removida' }).name;
 const expensesOf = (m) => state.expenses.filter((e) => e.month === m);
 
-function summarize(list) {
-  let total = 0, mine = 0, contas = 0, fatura = 0;
+// saldo acumulado: positivo = a pessoa te deve; negativo = você deve a ela
+function balances() {
   const owed = {};
+  state.expenses.forEach((e) => {
+    Object.entries(shareMap(e)).forEach(([id, v]) => (owed[id] = r2((owed[id] || 0) + v)));
+  });
+  const received = {};
+  state.payments.forEach((p) => (received[p.personId] = r2((received[p.personId] || 0) + p.amount)));
+  const bal = {};
+  state.people.forEach((p) => (bal[p.id] = r2((owed[p.id] || 0) - (received[p.id] || 0))));
+  return bal;
+}
+
+function summarize(list) {
+  let total = 0, mine = 0, contas = 0, fatura = 0, pago = 0;
   list.forEach((e) => {
     total += e.amount;
     mine += mineOf(e);
     if (e.source === 'conta') contas += e.amount; else fatura += e.amount;
-    Object.entries(shareMap(e)).forEach(([id, v]) => (owed[id] = r2((owed[id] || 0) + v)));
+    if (e.paid) pago += e.amount;
   });
-  return {
-    total: r2(total), mine: r2(mine), contas: r2(contas), fatura: r2(fatura),
-    owed, owedTotal: r2(Object.values(owed).reduce((a, b) => a + b, 0)),
-  };
+  return { total: r2(total), mine: r2(mine), contas: r2(contas), fatura: r2(fatura), pago: r2(pago), falta: r2(total - pago) };
 }
 
 function participantsLabel(e) {
   if (!e.participants.length) return 'Só seu';
-  const names = e.participants.map((p) => personName(p.id).split(' ')[0]);
-  const how = e.mode === 'fixo' ? 'valor fixo' : 'igual';
-  return `${names.join(', ')} · ${how}`;
+  return e.participants.map((p) => {
+    const nome = personName(p.id).split(' ')[0];
+    return p.fixed !== undefined && p.fixed !== null ? `${nome} ${fmt(p.fixed)}` : `${nome} igual`;
+  }).join(' · ');
 }
 
 /* ---------- estado de tela ---------- */
-const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null };
-// Se o mês atual não tiver dados, cai no último mês com lançamentos
-(function initMonth() {
-  const months = [...new Set(state.expenses.map((e) => e.month))].sort();
-  if (months.length && !months.includes(ui.month)) ui.month = months[months.length - 1];
-})();
+const ui = { month: '2026-11', tab: 'home', lancSub: 'conta', chartMode: 'total', draft: null, pdraft: null };
 
 /* ---------- render: início ---------- */
 function renderHome() {
-  const s = summarize(expensesOf(ui.month));
-  const pendentes = Object.entries(s.owed).filter(([, v]) => v > 0);
-  const recentes = expensesOf(ui.month).slice(-4).reverse();
+  const list = expensesOf(ui.month);
+  const s = summarize(list);
+  const bal = balances();
+  const devendo = state.people.filter((p) => bal[p.id] > 0.009).sort((a, b) => bal[b.id] - bal[a.id]);
+  const aReceber = r2(devendo.reduce((a, p) => a + bal[p.id], 0));
+  const eVoce = state.people.filter((p) => bal[p.id] < -0.009);
+  const recentes = list.slice(-4).reverse();
 
   return `
     <h1>Oi! 👋</h1>
@@ -154,24 +188,19 @@ function renderHome() {
     <div class="hero">
       <small>Total do mês</small>
       <div class="big">${fmt(s.total)}</div>
-      <div class="hint">Contas da casa ${fmt(s.contas)} · Fatura ${fmt(s.fatura)}</div>
+      <div class="hint">Pago ${fmt(s.pago)} · Falta pagar ${fmt(s.falta)}</div>
     </div>
 
     <div class="grid" style="margin-top:12px">
-      <div class="stat lav"><span class="ico">🧾</span><div><small>Meu gasto</small><strong>${fmt(s.mine)}</strong></div></div>
-      <div class="stat mint"><span class="ico">💸</span><div><small>A receber</small><strong>${fmt(s.owedTotal)}</strong></div></div>
+      <div class="stat lav"><span class="ico">🧾</span><div><small>Meu gasto no mês</small><strong>${fmt(s.mine)}</strong></div></div>
+      <div class="stat mint"><span class="ico">💸</span><div><small>Te devem (saldo)</small><strong>${fmt(aReceber)}</strong></div></div>
     </div>
 
-    <h2>Quem me deve <button class="link" data-tab="people">ver todos</button></h2>
+    <h2>Saldos <button class="link" data-tab="people">ver todos</button></h2>
     <div class="card-list">
-      ${pendentes.length
-        ? pendentes.map(([id, v]) => `
-          <div class="item">
-            <div class="dot" style="background:var(--pink)">${esc(initials(personName(id)))}</div>
-            <div class="info"><b>${esc(personName(id))}</b><span>deve neste mês</span></div>
-            <div class="amt"><b>${fmt(v)}</b></div>
-          </div>`).join('')
-        : '<div class="empty">Ninguém pendente neste mês 🌸</div>'}
+      ${devendo.length || eVoce.length
+        ? [...devendo.map((p) => saldoItem(p, bal[p.id], 'te deve')), ...eVoce.map((p) => saldoItem(p, bal[p.id], 'você deve'))].join('')
+        : '<div class="empty">Ninguém com saldo em aberto 🌸</div>'}
     </div>
 
     <h2>Últimos lançamentos</h2>
@@ -179,6 +208,15 @@ function renderHome() {
       ${recentes.length ? recentes.map(itemHTML).join('') : '<div class="empty">Nenhum lançamento neste mês.</div>'}
     </div>
   `;
+}
+
+function saldoItem(p, valor, legenda) {
+  return `
+    <div class="item">
+      <div class="dot" style="background:${valor > 0 ? 'var(--pink)' : 'var(--lav)'}">${esc(initials(p.name))}</div>
+      <div class="info"><b>${esc(p.name)}</b><span>${legenda}</span></div>
+      <div class="amt"><b>${fmt(Math.abs(valor))}</b></div>
+    </div>`;
 }
 
 /* ---------- render: lançamentos ---------- */
@@ -190,7 +228,7 @@ function itemHTML(e) {
       <div class="dot" style="background:${cat.color};color:#2B2B3A">${esc(e.title.charAt(0).toUpperCase())}</div>
       <div class="info">
         <b>${esc(e.title)}</b>
-        <span>${esc(cat.label)} · ${esc(participantsLabel(e))}</span>
+        <span>${esc(cat.label)} · ${esc(participantsLabel(e))} ${e.paid ? '<em class="pill">pago</em>' : ''}</span>
       </div>
       <div class="amt">
         <b>${fmt(e.amount)}</b>
@@ -200,23 +238,26 @@ function itemHTML(e) {
 }
 
 function renderLancamentos() {
+  const isConta = ui.lancSub === 'conta';
   const list = expensesOf(ui.month).filter((e) => e.source === ui.lancSub);
   const s = summarize(list);
-  const label = ui.lancSub === 'conta' ? 'Contas da casa' : 'Fatura do cartão';
-  const isConta = ui.lancSub === 'conta';
+  const todasPagas = list.length > 0 && list.every((e) => e.paid);
+  const nomeGrupo = isConta ? 'Contas da casa' : 'Fatura do cartão';
   const addLabel = isConta ? 'nenhuma conta' : 'nenhum gasto';
   const novo = isConta ? '+ Nova conta' : '+ Novo gasto';
 
   return `
     <h1>Lançamentos</h1>
-    <p class="sub">${esc(label)} · total ${fmt(s.total)} · sua parte ${fmt(s.mine)}</p>
+    <p class="sub">${nomeGrupo} · total ${fmt(s.total)} · pago ${fmt(s.pago)}</p>
 
     <div class="seg">
       <button data-sub="conta" class="${isConta ? 'on' : ''}">Contas da casa</button>
       <button data-sub="fatura" class="${!isConta ? 'on' : ''}">Fatura</button>
     </div>
 
-    <div class="card-list">
+    ${list.length ? `<button class="btn soft" data-markgroup="${ui.lancSub}" data-value="${todasPagas ? '0' : '1'}">${todasPagas ? 'Desmarcar tudo como não pago' : (isConta ? 'Marcar contas do mês como pagas' : 'Marcar fatura do mês como paga')}</button>` : ''}
+
+    <div class="card-list" style="margin-top:12px">
       ${list.length ? list.map(itemHTML).join('') : `<div class="empty">Ainda ${addLabel} neste mês. Toque em + para adicionar.</div>`}
     </div>
 
@@ -236,11 +277,10 @@ function renderCharts() {
   const sum = rows.reduce((a, b) => a + b.value, 0);
   const max = rows[0] ? rows[0].value : 1;
 
-  // evolução: meses com lançamentos até o mês selecionado (últimos 6)
   const allMonths = [...new Set(state.expenses.map((e) => e.month))].sort().filter((m) => m <= ui.month).slice(-6);
   const series = allMonths.map((m) => {
-    const l = expensesOf(m);
-    return ui.chartMode === 'total' ? summarize(l).total : summarize(l).mine;
+    const s = summarize(expensesOf(m));
+    return ui.chartMode === 'total' ? s.total : s.mine;
   });
 
   return `
@@ -271,11 +311,11 @@ function lineChartSVG(months, values) {
   const W = 320, H = 170, PAD_X = 24, PAD_TOP = 26, PAD_BOTTOM = 26;
   const max = Math.max(...values) * 1.1 || 1;
   const step = (W - PAD_X * 2) / (values.length - 1);
-  const pts = values.map((v, i) => {
-    const x = PAD_X + i * step;
-    const y = H - PAD_BOTTOM - (v / max) * (H - PAD_TOP - PAD_BOTTOM);
-    return { x, y, v };
-  });
+  const pts = values.map((v, i) => ({
+    x: PAD_X + i * step,
+    y: H - PAD_BOTTOM - (v / max) * (H - PAD_TOP - PAD_BOTTOM),
+    v,
+  }));
   const d = pts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
   const area = `${d} L${pts[pts.length - 1].x},${H - PAD_BOTTOM} L${pts[0].x},${H - PAD_BOTTOM} Z`;
   return `
@@ -296,24 +336,35 @@ function lineChartSVG(months, values) {
     </svg>`;
 }
 
-function monthShort(m) {
-  const [y, mo] = m.split('-').map(Number);
-  return new Date(y, mo - 1, 1).toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '');
-}
-
 /* ---------- render: pessoas ---------- */
 function renderPeople() {
-  const s = summarize(expensesOf(ui.month));
+  const bal = balances();
+  const pays = [...state.payments].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   return `
     <h1>Pessoas</h1>
-    <p class="sub">Quanto cada pessoa deve a você em ${monthLabel(ui.month).toLowerCase()}</p>
+    <p class="sub">Saldo acumulado: quem te deve e quem você deve</p>
 
     <div class="card-list">
-      ${state.people.map((p) => `
-        <div class="person">
-          <div class="avatar">${esc(initials(p.name))}</div>
-          <div class="info"><b>${esc(p.name)}</b><span>${s.owed[p.id] ? 'deve ' + fmt(s.owed[p.id]) : 'sem pendência'}</span></div>
-        </div>`).join('')}
+      ${state.people.map((p) => {
+        const v = bal[p.id] || 0;
+        const legenda = Math.abs(v) < 0.01 ? 'em dia' : v > 0 ? `te deve ${fmt(v)}` : `você deve ${fmt(-v)}`;
+        return `
+          <div class="person">
+            <div class="avatar">${esc(initials(p.name))}</div>
+            <div class="info"><b>${esc(p.name)}</b><span>${legenda}</span></div>
+            <button class="chip" data-pay="${p.id}">+ pagamento</button>
+          </div>`;
+      }).join('')}
+    </div>
+
+    <h2>Pagamentos recebidos</h2>
+    <div class="card-list">
+      ${pays.length ? pays.map((p) => `
+        <div class="item">
+          <div class="dot" style="background:var(--mint)">✓</div>
+          <div class="info"><b>${esc(personName(p.personId))} · ${fmt(p.amount)}</b><span>${formatDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}</span></div>
+          <button class="icon-btn" data-pdel="${p.id}" aria-label="Excluir pagamento">×</button>
+        </div>`).join('') : '<div class="empty">Nenhum pagamento registrado.</div>'}
     </div>
 
     <button class="btn soft" data-addperson>+ Adicionar pessoa</button>
@@ -321,53 +372,70 @@ function renderPeople() {
   `;
 }
 
-/* ---------- sheet: criar/editar lançamento ---------- */
+function formatDate(iso) {
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+/* ---------- sheet: lançamento ---------- *
+ * d.sel = { [personId]: null (divide por igual) | string (valor fixo, pode ser '') }
+ */
 function openEditor(id, source) {
   if (id) {
     const e = state.expenses.find((x) => x.id === id);
     if (!e) return;
     const sel = {};
-    e.participants.forEach((p) => (sel[p.id] = e.mode === 'fixo' ? String(p.fixed) : ''));
-    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, mode: e.mode || 'igual', sel };
+    e.participants.forEach((p) => (sel[p.id] = p.fixed === undefined || p.fixed === null ? null : String(p.fixed)));
+    ui.draft = { id: e.id, source: e.source, month: e.month, title: e.title, amount: String(e.amount), category: e.category, paid: !!e.paid, sel };
   } else {
     const src = source || ui.lancSub;
-    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', mode: 'igual', sel: {} };
+    ui.draft = { id: null, source: src, month: ui.month, title: '', amount: '', category: src === 'conta' ? 'casa' : 'outros', paid: false, sel: {} };
   }
+  ui.pdraft = null;
   renderSheet();
+}
+
+function computeDraft(d) {
+  const amount = parseMoney(d.amount);
+  const ids = Object.keys(d.sel);
+  const fixedIds = ids.filter((id) => d.sel[id] !== null);
+  const eqIds = ids.filter((id) => d.sel[id] === null);
+  const fixedVals = fixedIds.map((id) => [id, parseMoney(d.sel[id])]);
+  const soma = r2(fixedVals.reduce((a, [, v]) => a + v, 0));
+  const rest = r2(amount - soma);
+  const each = eqIds.length ? r2(rest / (eqIds.length + 1)) : 0;
+  const mine = eqIds.length ? each : rest;
+  return { amount, ids, fixedVals, eqIds, each, mine, rest, warn: rest < 0 };
 }
 
 function draftPreviewHTML() {
   const d = ui.draft;
-  const amount = parseMoney(d.amount);
-  const ids = Object.keys(d.sel);
-  if (!(amount > 0)) return { html: 'Digite o valor para ver a divisão.', warn: false };
-  if (!ids.length) return { html: `Tudo é seu: <b>${fmt(amount)}</b>`, warn: false };
-
-  if (d.mode === 'igual') {
-    const each = amount / (ids.length + 1);
-    const lines = [`Você: <b>${fmt(each)}</b>`, ...ids.map((id) => `${esc(personName(id))}: <b>${fmt(each)}</b>`)];
-    return { html: lines.join('<br>'), warn: false };
-  }
-
-  const fixed = ids.map((id) => [id, parseMoney(d.sel[id])]);
-  const soma = fixed.reduce((a, [, v]) => a + v, 0);
-  const mine = r2(amount - soma);
-  if (mine < 0) return { html: 'A soma dos valores fixos é maior que o total.', warn: true };
-  const lines = [`Você: <b>${fmt(mine)}</b>`, ...fixed.map(([id, v]) => `${esc(personName(id))}: <b>${fmt(v)}</b>`)];
+  const c = computeDraft(d);
+  if (!(c.amount > 0)) return { html: 'Digite o valor para ver a divisão.', warn: false };
+  if (!c.ids.length) return { html: `Tudo é seu: <b>${fmt(c.amount)}</b>`, warn: false };
+  if (c.warn) return { html: 'A soma dos valores fixos passa do total.', warn: true };
+  const lines = [`Você: <b>${fmt(c.mine)}</b>`,
+    ...c.eqIds.map((id) => `${esc(personName(id))}: <b>${fmt(c.each)}</b> (igual)`),
+    ...c.fixedVals.map(([id, v]) => `${esc(personName(id))}: <b>${fmt(v)}</b> (fixo)`)];
   return { html: lines.join('<br>'), warn: false };
 }
 
 function renderSheet() {
   const root = document.getElementById('sheetRoot');
-  if (!ui.draft) { root.innerHTML = ''; return; }
-  const d = ui.draft;
+  if (ui.draft) return root.innerHTML = expenseSheetHTML(ui.draft);
+  if (ui.pdraft) return root.innerHTML = paymentSheetHTML(ui.pdraft);
+  root.innerHTML = '';
+}
+
+function expenseSheetHTML(d) {
   const isConta = d.source === 'conta';
   const title = d.id ? 'Editar' : 'Novo';
   const kind = isConta ? 'conta da casa' : 'gasto do cartão';
   const selIds = Object.keys(d.sel);
   const pv = draftPreviewHTML();
 
-  root.innerHTML = `
+  return `
     <div class="sheet-backdrop" data-close></div>
     <div class="sheet" role="dialog" aria-modal="true">
       <div class="grip"></div>
@@ -385,32 +453,58 @@ function renderSheet() {
         </select>
       </label>
 
-      <div class="label">Quem divide com você? <span style="color:var(--muted)">(não selecionar ninguém = só seu)</span></div>
+      <div class="label">Quem divide com você? <span style="color:var(--muted)">(ninguém = só seu)</span></div>
       <div class="chips">
         ${state.people.map((p) => `
           <button class="chip ${selIds.includes(p.id) ? 'on' : ''}" data-person="${p.id}">${esc(p.name)}</button>`).join('')}
       </div>
 
       ${selIds.length ? `
-        <div class="label">Como dividir</div>
-        <div class="seg">
-          <button data-mode="igual" class="${d.mode === 'igual' ? 'on' : ''}">Dividir por igual</button>
-          <button data-mode="fixo" class="${d.mode === 'fixo' ? 'on' : ''}">Valor fixo</button>
-        </div>
-        ${d.mode === 'fixo' ? `
-          <div>
-            ${selIds.map((id) => `
-              <div class="fixed-row">
-                <span>${esc(personName(id))} paga</span>
-                <input data-fixed="${id}" inputmode="decimal" value="${esc(d.sel[id])}" placeholder="0,00" />
-              </div>`).join('')}
-          </div>` : ''}
-      ` : ''}
+        <div class="label">Como cada um paga <span style="color:var(--muted)">(toque para trocar)</span></div>
+        ${selIds.map((id) => {
+          const fixo = d.sel[id] !== null;
+          return `
+            <div class="fixed-row">
+              <span>${esc(personName(id))}</span>
+              <span class="row-right">
+                ${fixo ? `<input data-fixed="${id}" inputmode="decimal" value="${esc(d.sel[id])}" placeholder="0,00" />` : ''}
+                <button class="chip ${fixo ? 'on' : ''}" data-kind="${id}">${fixo ? 'valor fixo' : 'igual'}</button>
+              </span>
+            </div>`;
+        }).join('')}` : ''}
 
       <div class="preview ${pv.warn ? 'warn' : ''}" id="preview">${pv.html}</div>
 
+      <div class="label">Situação</div>
+      <button class="chip ${d.paid ? 'on' : ''}" data-paid>${d.paid ? '✓ Pago' : 'Marcar como pago'}</button>
+
       <button class="btn primary" data-save>Salvar</button>
       ${d.id ? '<button class="btn danger" data-delete>Excluir</button>' : ''}
+      <button class="btn ghost" data-close>Cancelar</button>
+    </div>`;
+}
+
+function paymentSheetHTML(p) {
+  return `
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="grip"></div>
+      <h3>Registrar pagamento</h3>
+      <label class="field">Quem pagou
+        <select data-pfield="personId">
+          ${state.people.map((x) => `<option value="${x.id}" ${x.id === p.personId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+        </select>
+      </label>
+      <label class="field">Valor (R$)
+        <input data-pfield="amount" inputmode="decimal" value="${esc(p.amount)}" placeholder="0,00" />
+      </label>
+      <label class="field">Data
+        <input data-pfield="date" type="date" value="${esc(p.date)}" />
+      </label>
+      <label class="field">Observação (opcional)
+        <input data-pfield="note" value="${esc(p.note)}" placeholder="Ex.: acerto de outubro" />
+      </label>
+      <button class="btn primary" data-psave>Salvar pagamento</button>
       <button class="btn ghost" data-close>Cancelar</button>
     </div>`;
 }
@@ -425,26 +519,21 @@ function updatePreview() {
 
 function closeSheet() {
   ui.draft = null;
+  ui.pdraft = null;
   renderSheet();
 }
 
 function saveDraft() {
   const d = ui.draft;
-  const amount = parseMoney(d.amount);
+  const c = computeDraft(d);
   const title = d.title.trim();
   if (!title) return toast('Dê um nome para o lançamento.');
-  if (!(amount > 0)) return toast('Digite um valor maior que zero.');
+  if (!(c.amount > 0)) return toast('Digite um valor maior que zero.');
+  if (c.warn) return toast('A soma dos valores fixos passa do total.');
 
-  const ids = Object.keys(d.sel);
-  const mode = ids.length ? d.mode : 'igual';
-  const participants = ids.map((id) => (mode === 'fixo' ? { id, fixed: parseMoney(d.sel[id]) } : { id }));
+  const participants = c.ids.map((id) => (d.sel[id] === null ? { id } : { id, fixed: parseMoney(d.sel[id]) }));
+  const data = { source: d.source, month: d.month, title, category: d.category, amount: c.amount, paid: d.paid, participants };
 
-  if (mode === 'fixo') {
-    const soma = participants.reduce((a, p) => a + p.fixed, 0);
-    if (soma > amount) return toast('A soma dos valores fixos passa do total.');
-  }
-
-  const data = { source: d.source, month: d.month, title, category: d.category, amount, mode, participants };
   if (d.id) {
     const idx = state.expenses.findIndex((e) => e.id === d.id);
     if (idx >= 0) state.expenses[idx] = { id: d.id, ...data };
@@ -465,6 +554,35 @@ function deleteDraft() {
   save();
   ui.draft = null;
   renderSheet();
+  render();
+}
+
+/* ---------- sheet: pagamento ---------- */
+function openPayment(personId) {
+  ui.draft = null;
+  ui.pdraft = { personId, amount: '', date: todayISO(), note: '' };
+  renderSheet();
+}
+
+function savePayment() {
+  const p = ui.pdraft;
+  const amount = parseMoney(p.amount);
+  if (!(amount > 0)) return toast('Digite um valor maior que zero.');
+  if (!p.date) return toast('Escolha a data do pagamento.');
+  state.payments.push({ id: uid(), personId: p.personId, amount, date: p.date, note: p.note.trim() });
+  save();
+  ui.pdraft = null;
+  renderSheet();
+  render();
+  toast('Pagamento registrado ✨');
+}
+
+/* ---------- ações em grupo ---------- */
+function markGroup(source, value) {
+  state.expenses.forEach((e) => {
+    if (e.month === ui.month && e.source === source) e.paid = value;
+  });
+  save();
   render();
 }
 
@@ -496,18 +614,32 @@ document.addEventListener('click', (ev) => {
   if (t.dataset.m) { ui.month = shiftMonth(ui.month, Number(t.dataset.m)); return render(); }
   if (t.dataset.sub) { ui.lancSub = t.dataset.sub; return render(); }
   if (t.dataset.chart) { ui.chartMode = t.dataset.chart; return render(); }
+  if (t.dataset.markgroup) return markGroup(t.dataset.markgroup, t.dataset.value === '1');
   if (t.dataset.open) return openEditor(t.dataset.open);
   if (t.dataset.new) return openEditor(null, t.dataset.new);
+  if (t.dataset.pay) return openPayment(t.dataset.pay);
+  if (t.dataset.pdel) {
+    if (!confirm('Excluir este pagamento?')) return;
+    state.payments = state.payments.filter((p) => p.id !== t.dataset.pdel);
+    save();
+    return render();
+  }
   if (t.hasAttribute('data-close')) return closeSheet();
+  if (t.hasAttribute('data-psave')) return savePayment();
 
   if (ui.draft) {
     if (t.dataset.person) {
       const id = t.dataset.person;
       if (id in ui.draft.sel) delete ui.draft.sel[id];
-      else ui.draft.sel[id] = '';
+      else ui.draft.sel[id] = null; // começa como "igual"
       return renderSheet();
     }
-    if (t.dataset.mode) { ui.draft.mode = t.dataset.mode; return renderSheet(); }
+    if (t.dataset.kind) {
+      const id = t.dataset.kind;
+      ui.draft.sel[id] = ui.draft.sel[id] === null ? '' : null;
+      return renderSheet();
+    }
+    if (t.hasAttribute('data-paid')) { ui.draft.paid = !ui.draft.paid; return renderSheet(); }
     if (t.hasAttribute('data-save')) return saveDraft();
     if (t.hasAttribute('data-delete')) return deleteDraft();
   }
@@ -529,16 +661,23 @@ document.addEventListener('click', (ev) => {
 });
 
 document.addEventListener('input', (ev) => {
-  if (!ui.draft) return;
-  const f = ev.target.dataset.field;
-  const fx = ev.target.dataset.fixed;
-  if (f) ui.draft[f] = ev.target.value;
-  if (fx) ui.draft.sel[fx] = ev.target.value;
-  if (f || fx) updatePreview();
+  const el = ev.target;
+  if (ui.draft) {
+    if (el.dataset.field) ui.draft[el.dataset.field] = el.value;
+    if (el.dataset.fixed) ui.draft.sel[el.dataset.fixed] = el.value;
+    if (el.dataset.field || el.dataset.fixed) updatePreview();
+  }
+  if (ui.pdraft && el.dataset.pfield) ui.pdraft[el.dataset.pfield] = el.value;
+});
+
+document.addEventListener('change', (ev) => {
+  const el = ev.target;
+  if (ui.pdraft && el.dataset.pfield) ui.pdraft[el.dataset.pfield] = el.value;
+  if (ui.draft && el.dataset.field === 'category') ui.draft.category = el.value;
 });
 
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && ui.draft) closeSheet();
+  if (ev.key === 'Escape' && (ui.draft || ui.pdraft)) closeSheet();
 });
 
 render();
